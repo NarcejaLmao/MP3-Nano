@@ -7,6 +7,7 @@ Built with [Expo](https://expo.dev) (React Native) and [react-native-track-playe
 ## Features
 
 - **Local library**: pick individual audio files or add folders (subfolders included). Saved folders are re-scanned and new songs are added automatically.
+- **No duplicates**: the same song can't be added twice, whether by picking files, adding overlapping folders, or folder auto-sync. Playlists can't hold a song twice or share a name.
 - **Background playback**: keeps playing with the screen off, with notification, lock-screen and headset button controls (play, pause, next, previous, seek).
 - **Tag reading**: title, artist, album and embedded cover art are read from ID3 tags.
 - **Browse your way**: tabs for All, Favorites, Albums, Artists and Playlists, with search and optional A–Z sorting.
@@ -57,10 +58,10 @@ Both workflows are manual. Open the **Actions** tab, pick a workflow and press *
 
 | Workflow | What it does |
 | --- | --- |
-| **Build & Release APK** (`build-apk.yml`) | Builds the APK and publishes it as a GitHub release (`v<major>.<minor>.<run number>`). The in-app updater picks this up. |
+| **Build & Release APK** (`build-apk.yml`) | Asks you to enter a version (e.g. `1.2.0`), builds the APK and publishes it as a GitHub release tagged `v1.2.0`. The in-app updater picks this up. |
 | **Build APK (no release)** (`build-apk-no-release.yml`) | Builds the APK and uploads it as a downloadable artifact on the run page. Nothing is published. Good for testing. |
 
-The version is taken from the `major.minor` in `app.json` plus the workflow run number, and the Android `versionCode` is derived from it so each build installs over the previous one.
+For the release workflow you type the version when you run it. It must look like `1.2.0` (a leading `v` is fine), and the run fails if that tag already exists. Use a higher version than the last release: the Android `versionCode` is derived from it, so a lower one won't install over the previous build. The no-release workflow takes its version from the `major.minor` in `app.json` plus the run number.
 
 ## How the updater works
 
@@ -77,6 +78,7 @@ The repository is set in one place, `REPO` in [`updater.js`](updater.js). If you
 | `service.js` | Background playback service (notification, lock screen and headset buttons) |
 | `resume.js` | Saves and restores the last song and position |
 | `stats.js` | Listening statistics |
+| `dedupe.js` | Duplicate detection for imports, and cleanup of the saved library |
 | `updater.js` | GitHub release check, APK download and install |
 | `app.json` | Expo config (name, package ID, permissions, icons) |
 | `.github/workflows/` | APK build workflows |

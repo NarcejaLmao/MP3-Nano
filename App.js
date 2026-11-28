@@ -10,6 +10,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import TrackPlayer, { Capability, AppKilledPlaybackBehavior, RepeatMode, State, Event, useActiveTrack, usePlaybackState, useProgress, useTrackPlayerEvents } from 'react-native-track-player';
 import * as DocumentPicker from 'expo-document-picker';
 import { load as loadStats, summarize, resetStats, fmtDur } from './stats';
+import { dedupeTracks, makeKey, makeSeen } from './dedupe';
 
 const PAL = [['#ff6a88', '#ff99ac'], ['#5ee7df', '#b490ca'], ['#f6d365', '#fda085'], ['#667eea', '#764ba2'], ['#43e97b', '#38f9d7'], ['#fa709a', '#fee140']];
 const pal = (name = '') => PAL[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % PAL.length];
@@ -607,17 +608,22 @@ function Player() {
       try {
         await FileSystem.makeDirectoryAsync(DIR, { intermediates: true });
         const d = JSON.parse(await FileSystem.readAsStringAsync(STORE));
-        const ok = [];
-        for (const x of d.tracks || []) if ((await FileSystem.getInfoAsync(x.uri)).exists) ok.push(x);
+        const present = [];
+        for (const x of d.tracks || []) if ((await FileSystem.getInfoAsync(x.uri)).exists) present.push(x);
+        // Clean up duplicates a library may already contain (from older versions).
+        const dd = dedupeTracks(present);
+        const ok = dd.tracks;
+        const mapU = (u) => (u && dd.uriMap[u]) || u;
+        dd.dropped.forEach((t) => { FileSystem.deleteAsync(t.uri, { idempotent: true }).catch(() => {}); if (t.cover && !ok.some((x) => x.cover === t.cover)) FileSystem.deleteAsync(t.cover, { idempotent: true }).catch(() => {}); });
         setTracks(ok); setShuffle(!!d.shuffle); setRepeat(d.repeat || 'off'); setRate(d.rate || 1); setFolders(d.folders || []); setRemoved(d.removed || []);
-        { const have = new Set(ok.map((x) => x.uri)); setPlaylists((d.playlists || []).map((pl) => ({ ...pl, uris: (pl.uris || []).filter((u) => have.has(u)) }))); }
+        { const have = new Set(ok.map((x) => x.uri)); setPlaylists((d.playlists || []).map((pl) => ({ ...pl, uris: [...new Set((pl.uris || []).map(mapU))].filter((u) => have.has(u)) }))); }
         setAutoSync(d.autoSync !== false); setAz(!!d.az);
-        lastSaved.current = d.last || null;
+        lastSaved.current = mapU(d.last) || null;
         const q = await TrackPlayer.getQueue();
         const r = await readResume();
-        const lastId = r && ok.some((x) => x.uri === r.id) ? r.id : d.last;
-        let at = r && r.id === lastId ? r.pos || 0 : d.pos || 0;
-        if (r && r.id === lastId && r.dur && at > r.dur - 3000) at = 0; // it had basically finished
+        const lastId = r && ok.some((x) => x.uri === mapU(r.id)) ? mapU(r.id) : mapU(d.last);
+        let at = r && mapU(r.id) === lastId ? r.pos || 0 : d.pos || 0;
+        if (r && mapU(r.id) === lastId && r.dur && at > r.dur - 3000) at = 0; // it had basically finished
         if (!q.length && lastId && ok.some((x) => x.uri === lastId)) await loadQueue(ok, lastId, { play: false, pos: at, sh: !!d.shuffle });
         upgradeMeta(ok);
       } catch (e) {}
@@ -700,6 +706,7 @@ function Player() {
     const name = nameText.trim();
     if (!name || !nameDlg) return;
     const d = nameDlg;
+    if (st.current.playlists.some((x) => x.id !== d.id && x.name.trim().toLowerCase() === name.toLowerCase())) { flash(`A playlist named "${name}" already exists`); return; }
     setNameDlg(null);
     if (d.mode === 'rename') setPlaylists((p) => p.map((x) => (x.id === d.id ? { ...x, name } : x)));
     else {
@@ -735,16 +742,25 @@ function Player() {
   const AUDIO = /\.(mp3|m4a|aac|wav|flac|ogg|oga|opus|wma|amr|mka)$/i;
   const syncing = useRef(false);
 
-  const importAssets = async (assets, silent) => {
+  // Imports are queued one at a time, so a folder auto-sync and a manual "add" can never run
+  // together and both add the same song. Each import also checks the library as it is right now.
+  const importLock = useRef(Promise.resolve());
+  const importSeq = useRef(0);
+  const importAssets = (assets, silent) => {
+    const run = importLock.current.then(() => doImport(assets, silent), () => doImport(assets, silent));
+    importLock.current = run.catch(() => {});
+    return run;
+  };
+  const doImport = async (assets, silent) => {
     if (!silent) setMsg('Importing…');
-    const have = new Set(st.current.tracks.map((x) => x.key));
+    const seen = makeSeen(st.current.tracks);
     const added = [];
     for (const a of assets) {
-      const key = a.name + ':' + (a.size || 0);
-      if (have.has(key)) continue;
-      have.add(key);
+      const key = makeKey(a.name, a.size);
+      if (seen.has(key, a.uri)) continue; // already in the library, or twice in this batch
+      seen.add(key, a.uri);
       const ext = (a.name.match(/\.(\w+)$/) || [0, 'mp3'])[1];
-      const id = `${Date.now()}_${added.length}`;
+      const id = `${Date.now()}_${importSeq.current++}`;
       const uri = `${DIR}${id}.${ext}`;
       try {
         await FileSystem.copyAsync({ from: a.uri, to: uri });
@@ -756,11 +772,16 @@ function Player() {
     if (silent) { setMsg(`Added ${added.length} new ${added.length === 1 ? 'song' : 'songs'} from your folders`); setTimeout(() => setMsg(''), 3000); }
     else setMsg('');
     const list = [...st.current.tracks, ...added];
-    setTracks(list);
+    st.current.tracks = list; // visible to the next queued import straight away
+    setTracks((p) => { const have = new Set(p.map((x) => x.uri)); return [...p, ...added.filter((x) => !have.has(x.uri))]; });
     setRemoved((p) => p.filter((u) => !added.some((x) => x.src === u)));
     try {
       if (!(await TrackPlayer.getActiveTrack())) await loadQueue(list, added[0].uri, { play: !silent });
-      else await TrackPlayer.add(added.map(toRn));
+      else {
+        const inQueue = new Set((await TrackPlayer.getQueue()).map((x) => x.id));
+        const fresh = added.filter((x) => !inQueue.has(x.uri));
+        if (fresh.length) await TrackPlayer.add(fresh.map(toRn));
+      }
     } catch (e) {}
     return added.length;
   };
