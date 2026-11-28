@@ -1,1 +1,95 @@
-# Mp3
+# MP3 Nano
+
+A lightweight, offline MP3 player for Android with a dark glass-style UI. Add songs or whole folders from your phone, and play them with background playback, lock-screen controls, playlists, favorites and listening stats. No account, no ads, no internet needed to listen.
+
+Built with [Expo](https://expo.dev) (React Native) and [react-native-track-player](https://github.com/doublesymmetry/react-native-track-player).
+
+## Features
+
+- **Local library**: pick individual audio files or add folders (subfolders included). Saved folders are re-scanned and new songs are added automatically.
+- **Background playback**: keeps playing with the screen off, with notification, lock-screen and headset button controls (play, pause, next, previous, seek).
+- **Tag reading**: title, artist, album and embedded cover art are read from ID3 tags.
+- **Browse your way**: tabs for All, Favorites, Albums, Artists and Playlists, with search and optional A–Z sorting.
+- **Playlists**: create, rename and delete playlists. Long-press a song to add it to a playlist, play it next, or favorite it.
+- **Playback controls**: shuffle, repeat (off / all / one), playback speed (0.75x to 2x) and a sleep timer (15, 30 or 60 minutes).
+- **Resume where you left off**: remembers the last song and position, even after the app is closed.
+- **Listening stats**: time listened per day and per song, counted only while audio is actually playing.
+- **In-app updates**: checks this repository's GitHub releases and can download and install a newer APK.
+
+## Download
+
+Grab the latest APK from the [Releases page](https://github.com/NarcejaLmao/MP3-Nano/releases), then open it on your phone to install. Android will ask you to allow installs from your browser or file manager the first time.
+
+Requires Android; iOS is not supported.
+
+## Building from source
+
+### Requirements
+
+- Node.js 20
+- JDK 17
+- Android SDK (for local builds)
+
+### Run in development
+
+Because the app uses `react-native-track-player`, which contains native code, it **cannot run in Expo Go**. Generate the native project and run a development build instead:
+
+```bash
+npm install
+npx expo prebuild --platform android
+npx expo run:android
+```
+
+### Build a release APK locally
+
+```bash
+npm install
+npx expo prebuild --platform android --no-install
+cd android
+./gradlew assembleRelease
+```
+
+The APK is written to `android/app/build/outputs/apk/release/`.
+
+## Building with GitHub Actions
+
+Both workflows are manual. Open the **Actions** tab, pick a workflow and press **Run workflow**.
+
+| Workflow | What it does |
+| --- | --- |
+| **Build & Release APK** (`build-apk.yml`) | Builds the APK and publishes it as a GitHub release (`v<major>.<minor>.<run number>`). The in-app updater picks this up. |
+| **Build APK (no release)** (`build-apk-no-release.yml`) | Builds the APK and uploads it as a downloadable artifact on the run page. Nothing is published. Good for testing. |
+
+The version is taken from the `major.minor` in `app.json` plus the workflow run number, and the Android `versionCode` is derived from it so each build installs over the previous one.
+
+## How the updater works
+
+On request, the app asks the GitHub API for this repo's releases and picks the highest-versioned, non-draft, non-prerelease release that has an `.apk` attached. If that version is newer than the installed one, it offers to download the APK and hand it to Android's package installer. If the API is unavailable or rate limited, it falls back to reading the public release page.
+
+The repository is set in one place, `REPO` in [`updater.js`](updater.js). If you fork the project, change it there.
+
+## Project structure
+
+| File | Purpose |
+| --- | --- |
+| `App.js` | The whole UI: library, now playing, playlists, settings |
+| `index.js` | Entry point; registers the app, stats tracking and the playback service |
+| `service.js` | Background playback service (notification, lock screen and headset buttons) |
+| `resume.js` | Saves and restores the last song and position |
+| `stats.js` | Listening statistics |
+| `updater.js` | GitHub release check, APK download and install |
+| `app.json` | Expo config (name, package ID, permissions, icons) |
+| `.github/workflows/` | APK build workflows |
+
+## Permissions
+
+| Permission | Why |
+| --- | --- |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `WAKE_LOCK` | Keep music playing in the background |
+| `POST_NOTIFICATIONS` | Show the playback notification |
+| `VIBRATE` | Small haptic feedback on some buttons |
+| `REQUEST_INSTALL_PACKAGES` | Install updates downloaded by the in-app updater |
+
+## Credits
+
+- Font: [Montserrat](https://github.com/JulietaUla/Montserrat.git), licensed under the SIL Open Font License (see `assets/fonts/OFL-Montserrat.txt`).
