@@ -401,7 +401,7 @@ const UpdateModal = ({ upd, accent, onClose }) => {
     try { await downloadAndInstall(upd, (p) => setPr(Math.round(p * 100) / 100)); setPhase('done'); }
     catch (e) { setErr(String((e && e.message) || e)); setPhase('error'); }
   };
-  const notes = String(upd.notes || '').replace(/\r/g, '').replace(/[#*`>_]/g, '').trim().slice(0, 700);
+  const notes = String(upd.notes || '').replace(/\r/g, '').replace(/^ {0,3}[#>]+ ?/gm, '').replace(/[*`]/g, '').trim().slice(0, 700);
   const mb = upd.size ? ` · ${(upd.size / 1048576).toFixed(1)} MB` : '';
   return (
     <Modal visible transparent animationType="fade" onRequestClose={busy ? () => {} : onClose}>
