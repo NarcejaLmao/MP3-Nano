@@ -827,7 +827,7 @@ function Player() {
     TrackPlayer.setRate(rate).catch(() => {});
   }, [repeat, rate, ready]);
   useEffect(() => { Animated.spring(scale, { toValue: playing ? 1 : 0.88, useNativeDriver: true, friction: 6 }).start(); }, [playing]);
-  useTrackPlayerEvents([Event.PlaybackError], () => setMsg("Couldn't play this file"));
+  useTrackPlayerEvents([Event.PlaybackError], () => flash("Couldn't play this file"));
 
 
   const playAt = async (i) => {
