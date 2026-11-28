@@ -1,4 +1,4 @@
-# MP3 Nano
+# 🎵 MP3 Nano 🎵
 
 A lightweight, offline MP3 player for Android with a dark glass-style UI. Add songs or whole folders from your phone, and play them with background playback, lock-screen controls, playlists, favorites and listening stats. No account, no ads, no internet needed to listen.
 
