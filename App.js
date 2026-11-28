@@ -877,7 +877,8 @@ function Player() {
   };
   const toggleFav = useCallback((i) => setTracks((p) => p.map((x, k) => (k === i ? { ...x, fav: !x.fav } : x))), []);
   act.current.playAt = playAt;
-  const flash = (m) => { setMsg(m); setTimeout(() => setMsg(''), 2500); };
+  const flashT = useRef(null);
+  const flash = (m) => { setMsg(m); clearTimeout(flashT.current); flashT.current = setTimeout(() => setMsg(''), 2500); };
 
   /* ----- playlists ----- */
   const toggleInPlaylist = (id, uri) => {
