@@ -21,10 +21,7 @@ const fmt = (ms) => { const s = Math.floor((ms || 0) / 1000); return `${Math.flo
 const useVal = (init) => { const r = useRef(null); if (r.current === null) r.current = new Animated.Value(init); return r.current; };
 
 /* ---------- glass surface ---------- */
-// Real-time blur re-blurs everything behind it every frame, which is what made the app choppy
-// (especially over the drifting background). The frosted look is faked with translucent layers instead.
-// Set to true to bring the real blur back (looks a bit nicer, costs a lot of performance).
-const USE_BLUR = false;
+const USE_BLUR = true; // real blur is optional; the background is already soft
 const Glass = ({ style, children, intensity = 45, round }) => (
   <View style={[g.glass, round && { borderRadius: 999 }, style]}>
     {USE_BLUR && <BlurView intensity={intensity} tint="dark" experimentalBlurMethod="dimezisBlurView" style={StyleSheet.absoluteFill} />}
@@ -209,13 +206,10 @@ const readMeta = async (uri, id) => {
 };
 
 /* ---------- living background ---------- */
-// The glow is drawn once into a GPU texture; the drifting animation then just moves that texture
-// instead of redrawing a pile of translucent circles every frame.
-const GLOW_STEPS = Array.from({ length: 14 }, (_, k) => 1 - k * (0.88 / 13));
 const Glow = ({ color, size, style }) => (
-  <View pointerEvents="none" renderToHardwareTextureAndroid style={[{ position: 'absolute', width: size, height: size, alignItems: 'center', justifyContent: 'center' }, style]}>
-    {GLOW_STEPS.map((f) => (
-      <View key={f} style={{ position: 'absolute', width: size * f, height: size * f, borderRadius: size, backgroundColor: color, opacity: 0.065 }} />
+  <View pointerEvents="none" style={[{ position: 'absolute', width: size, height: size, alignItems: 'center', justifyContent: 'center' }, style]}>
+    {[1, 0.86, 0.72, 0.58, 0.45, 0.33, 0.22, 0.12].map((f) => (
+      <View key={f} style={{ position: 'absolute', width: size * f, height: size * f, borderRadius: size, backgroundColor: color, opacity: 0.1 }} />
     ))}
   </View>
 );
@@ -1245,7 +1239,7 @@ function Player() {
         <Animated.View style={enterStyle}>
           <Glass style={s.card}>
             <Animated.View style={[s.discWrap, { shadowColor: accent, transform: [{ scale }] }]}>
-              <Animated.View renderToHardwareTextureAndroid style={[s.disc, { transform: [{ rotate: spinDeg }] }]}>
+              <Animated.View style={[s.disc, { transform: [{ rotate: spinDeg }] }]}>
                 {cur && cur.cover ? <Image resizeMethod="resize" fadeDuration={0} source={{ uri: cur.cover }} style={s.discArt} /> : null}
                 {[0.93, 0.8, 0.67, 0.54].map((f) => <View key={f} style={[s.groove, { width: D * f, height: D * f, borderRadius: D }, cur && cur.cover && { borderColor: 'rgba(0,0,0,0.2)' }]} />)}
                 {cur && cur.cover ? (
