@@ -1,5 +1,6 @@
 import * as FileSystem from 'expo-file-system';
 import TrackPlayer, { Event, State } from 'react-native-track-player';
+import { writeAtomic, readJson } from './storage';
 
 // Listening stats: counts real time spent playing (paused / buffering time is not counted),
 // per day and per song. Driven by player events, so it keeps counting with the screen off.
@@ -40,7 +41,7 @@ export const subscribe = (fn) => { subs.add(fn); return () => { subs.delete(fn);
 
 export const load = () => loadP || (loadP = (async () => {
   try {
-    const d = JSON.parse(await FileSystem.readAsStringAsync(FILE));
+    const d = await readJson(FILE);
     if (d && typeof d === 'object') data = { ...fresh(), ...d, days: d.days || {}, tracks: d.tracks || {} };
   } catch (e) { /* first run: no file yet */ }
 })());
@@ -51,7 +52,7 @@ const save = async (force) => {
   if (writing) { if (force) setTimeout(() => save(true), 500); return; }
   if (!force && now - lastSave < 30000) return;
   writing = true; dirty = false; lastSave = now;
-  try { await FileSystem.writeAsStringAsync(FILE, JSON.stringify(data)); } catch (e) { dirty = true; }
+  try { await writeAtomic(FILE, JSON.stringify(data)); } catch (e) { dirty = true; }
   writing = false;
 };
 
@@ -134,6 +135,13 @@ export const startTracking = () => {
       if (st.state === State.Playing && !playing) { playing = true; lastTick = Date.now(); }
     } catch (e) { /* player not set up yet */ }
   })();
+};
+
+// Write everything to disk right now (used when the app leaves the screen, so the 30s throttle never loses time).
+export const saveNow = async () => {
+  await load();
+  flush();
+  await save(true);
 };
 
 export const resetStats = async () => {

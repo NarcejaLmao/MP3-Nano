@@ -9,7 +9,8 @@ import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import TrackPlayer, { Capability, AppKilledPlaybackBehavior, RepeatMode, State, Event, useActiveTrack, usePlaybackState, useTrackPlayerEvents } from 'react-native-track-player';
 import * as DocumentPicker from 'expo-document-picker';
-import { load as loadStats, summarize, resetStats, fmtDur, exportStats, importStats } from './stats';
+import { load as loadStats, summarize, resetStats, fmtDur, exportStats, importStats, saveNow as saveStatsNow } from './stats';
+import { writeAtomic, readJson } from './storage';
 import { dedupeTracks, makeKey, makeSeen } from './dedupe';
 import { buildBackup, parseBackup, applyBackup } from './backup';
 
@@ -256,22 +257,38 @@ const RATES = [0.75, 1, 1.25, 1.5, 2];
 const SLEEPS = [0, 15, 30, 60];
 /* ---------- playback progress (isolated so the 1-per-second ticks only re-render these tiny components) ---------- */
 const PROG_EVENTS = [Event.PlaybackActiveTrackChanged, Event.PlaybackState];
-const useProg = (playing) => {
-  const [p, setP] = useState({ position: 0, duration: 0 });
-  const refresh = useCallback(async () => {
+let progVal = { position: 0, duration: 0 };
+const progSubs = new Set();
+let progBusy = null, progPollers = 0, progTimer = null;
+// force = true skips the "already asking" shortcut (used right after a seek, which must read fresh values)
+const progRefresh = (force) => {
+  if (progBusy && !force) return progBusy;
+  const run = (async () => {
     try {
       const x = await TrackPlayer.getProgress();
-      setP((o) => (o.position === x.position && o.duration === x.duration ? o : { position: x.position, duration: x.duration }));
+      if (x.position !== progVal.position || x.duration !== progVal.duration) {
+        progVal = { position: x.position, duration: x.duration };
+        progSubs.forEach((f) => f(progVal));
+      }
     } catch (e) {}
-  }, []);
-  useTrackPlayerEvents(PROG_EVENTS, refresh);
+  })();
+  progBusy = run;
+  run.then(() => { if (progBusy === run) progBusy = null; });
+  return run;
+};
+const progForce = () => progRefresh(true);
+const progOnEvent = () => { progRefresh(); };
+const useProg = (playing) => {
+  const [p, setP] = useState(progVal);
+  useEffect(() => { progSubs.add(setP); setP(progVal); return () => { progSubs.delete(setP); }; }, []);
+  useTrackPlayerEvents(PROG_EVENTS, progOnEvent);
   useEffect(() => {
-    refresh();
+    progRefresh();
     if (!playing) return; // nothing to poll while paused
-    const id = setInterval(() => { if (AppState.currentState === 'active') refresh(); }, 1000);
-    return () => clearInterval(id);
+    if (++progPollers === 1) progTimer = setInterval(() => { if (AppState.currentState === 'active') progRefresh(); }, 1000);
+    return () => { if (--progPollers === 0) { clearInterval(progTimer); progTimer = null; } };
   }, [playing]);
-  return [p, refresh];
+  return [p, progForce];
 };
 
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
@@ -678,9 +695,13 @@ function Player() {
   const sleepTimer = useRef(null);
 
   const lastSaved = useRef(null);
+  const lastJson = useRef('');
   const save = () => {
     const c = st.current;
-    FileSystem.writeAsStringAsync(STORE, JSON.stringify({ tracks: c.tracks, last: c.active ? c.active.id : (lastSaved.current || null), shuffle: c.shuffle, repeat: c.repeat, rate: c.rate, folders: c.folders, removed: c.removed, playlists: c.playlists, autoSync: c.autoSync, az: c.az })).catch(() => {});
+    const json = JSON.stringify({ tracks: c.tracks, last: c.active ? c.active.id : (lastSaved.current || null), shuffle: c.shuffle, repeat: c.repeat, rate: c.rate, folders: c.folders, removed: c.removed, playlists: c.playlists, autoSync: c.autoSync, az: c.az });
+    if (json === lastJson.current) return; // nothing changed since the last write
+    lastJson.current = json;
+    writeAtomic(STORE, json).catch(() => { lastJson.current = ''; });
   };
 
   const upgradeMeta = async (list) => {
@@ -750,14 +771,20 @@ function Player() {
       } catch (e) { setMsg('Player setup failed: ' + (e && e.message)); }
       try {
         await FileSystem.makeDirectoryAsync(DIR, { intermediates: true });
-        const d = JSON.parse(await FileSystem.readAsStringAsync(STORE));
-        const present = [];
+        const d = (await readJson(STORE)) || {};
         const all = d.tracks || [];
-        for (let i = 0; i < all.length; i += 25) {
-          const chunk = all.slice(i, i + 25);
-          const ex = await Promise.all(chunk.map((x) => FileSystem.getInfoAsync(x.uri).then((r) => r.exists, () => true)));
-          chunk.forEach((x, k) => { if (ex[k]) present.push(x); });
+        // one directory listing answers "does the file exist" for nearly every song; only the misses are checked individually
+        let names = null;
+        try { names = new Set(await FileSystem.readDirectoryAsync(DIR)); } catch (e) {}
+        const keep = new Array(all.length).fill(true);
+        const pending = [];
+        all.forEach((x, i) => { if (!(names && x && typeof x.uri === 'string' && x.uri.startsWith(DIR) && names.has(x.uri.slice(DIR.length)))) pending.push(i); });
+        for (let j = 0; j < pending.length; j += 50) {
+          const idx = pending.slice(j, j + 50);
+          const ex = await Promise.all(idx.map((i) => FileSystem.getInfoAsync(all[i].uri).then((r) => r.exists, () => true)));
+          idx.forEach((i, k) => { keep[i] = ex[k]; });
         }
+        const present = all.filter((_, i) => keep[i]);
         // Clean up duplicates a library may already contain (from older versions).
         const dd = dedupeTracks(present);
         const ok = dd.tracks;
@@ -786,11 +813,11 @@ function Player() {
     clearTimeout(saveT.current);
     saveT.current = setTimeout(save, 1500);
     return () => clearTimeout(saveT.current);
-  }, [tracks, index, shuffle, repeat, rate, ready, folders, removed, playlists, autoSync, az]);
+  }, [tracks, shuffle, repeat, rate, ready, folders, removed, playlists, autoSync, az]);
   useEffect(() => { if (!ready) return; const id = setInterval(() => saveResume(), 5000); return () => clearInterval(id); }, [ready]);
   useEffect(() => {
     if (!ready) return;
-    const sub = AppState.addEventListener('change', (x) => { if (x !== 'active') { save(); saveResume(true); } });
+    const sub = AppState.addEventListener('change', (x) => { if (x !== 'active') { save(); saveResume(true); saveStatsNow().catch(() => {}); } });
     return () => sub.remove();
   }, [ready]);
   useEffect(() => { if (ready && !playing) saveResume(true); }, [playing, ready]);
@@ -957,16 +984,19 @@ function Player() {
     const SAF = FileSystem.StorageAccessFramework;
     let items = [];
     try { items = await SAF.readDirectoryAsync(dirUri); } catch (e) { return; }
+    const todo = [];
     for (const u of items) {
       const name = decodeURIComponent(u).split(/[\/:]/).pop() || '';
       if (AUDIO.test(name)) {
         if (skip.has(u)) continue;
-        let size = 0;
-        try { const i = await FileSystem.getInfoAsync(u); size = i.size || 0; } catch (e) {}
-        out.push({ uri: u, name, size });
+        const e = { uri: u, name, size: 0 };
+        out.push(e); todo.push(e);
       } else if (depth < 4 && !/\.\w{2,5}$/.test(name)) {
         await walk(u, out, skip, depth + 1);
       }
+    }
+    for (let i = 0; i < todo.length; i += 8) {
+      await Promise.all(todo.slice(i, i + 8).map(async (e) => { try { const inf = await FileSystem.getInfoAsync(e.uri); e.size = inf.size || 0; } catch (err) {} }));
     }
   };
   const knownSrc = () => new Set(st.current.tracks.map((x) => x.src).filter(Boolean));
