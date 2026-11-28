@@ -15,6 +15,7 @@
 // Format 1 files are still read.
 
 import { normKey } from './dedupe';
+import { collapseTracks, identity } from './statsmerge';
 
 export const FORMAT = 2;
 const REPEATS = ['off', 'all', 'one'];
@@ -74,23 +75,30 @@ function rekeyStats(stats, map) {
   const s = cleanStats(stats);
   const tracks = {};
   for (const id of Object.keys(s.tracks)) addTrackStats(tracks, map[id] || id, s.tracks[id]);
-  return { ...s, tracks };
+  return { ...s, tracks: collapseTracks(tracks).tracks }; // one entry per song
 }
 
 // Combine two sets of stats without double counting: if both contain the same day or song (e.g. you
 // restore your own backup onto the phone it came from) the larger figure wins instead of the sum.
 export function mergeStats(a, b) {
   const x = cleanStats(a), y = cleanStats(b);
+  x.tracks = collapseTracks(x.tracks).tracks; // one entry per song on each side first
+  y.tracks = collapseTracks(y.tracks).tracks;
   const days = { ...x.days };
   for (const k of Object.keys(y.days)) days[k] = Math.max(days[k] || 0, y.days[k]);
   const tracks = { ...x.tracks };
+  const byIdent = new Map();
+  for (const id of Object.keys(tracks)) { const k = identity(tracks[id]); if (k) byIdent.set(k, id); }
   for (const id of Object.keys(y.tracks)) {
-    const t = y.tracks[id], c = tracks[id];
-    if (!c) { tracks[id] = t; continue; }
+    const t = y.tracks[id];
+    const k = identity(t);
+    const at = tracks[id] ? id : (k && byIdent.get(k)) || null; // same id, or the same song under another id
+    if (!at) { tracks[id] = t; if (k) byIdent.set(k, id); continue; }
+    const c = tracks[at];
     const newer = (t.last || 0) > (c.last || 0) ? t : c;
-    tracks[id] = { ...c, name: newer.name, artist: newer.artist, album: newer.album, ms: Math.max(c.ms, t.ms), plays: Math.max(c.plays, t.plays) };
+    tracks[at] = { ...c, name: newer.name, artist: newer.artist, album: newer.album, ms: Math.max(c.ms, t.ms), plays: Math.max(c.plays, t.plays) };
     const last = Math.max(c.last || 0, t.last || 0);
-    if (last) tracks[id].last = last;
+    if (last) tracks[at].last = last;
   }
   const sumDays = Object.values(days).reduce((p, v) => p + v, 0);
   const sumPlays = Object.values(tracks).reduce((p, t) => p + t.plays, 0);

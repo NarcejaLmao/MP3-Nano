@@ -1,6 +1,7 @@
 import * as FileSystem from 'expo-file-system';
 import TrackPlayer, { Event, State } from 'react-native-track-player';
 import { writeAtomic, readJson } from './storage';
+import { collapseTracks, identity } from './statsmerge';
 
 // Listening stats: counts real time spent playing (paused / buffering time is not counted),
 // per day and per song. Driven by player events, so it keeps counting with the screen off.
@@ -39,11 +40,20 @@ export const fmtDur = (ms) => {
 const notify = () => subs.forEach((f) => { try { f(); } catch (e) {} });
 export const subscribe = (fn) => { subs.add(fn); return () => { subs.delete(fn); }; };
 
+// Collapse entries of the same song (same title + artist) into one. Returns true if anything was merged.
+const dedupe = (prefer) => {
+  const r = collapseTracks(data.tracks, prefer);
+  if (!r.merged) return false;
+  data.tracks = r.tracks;
+  return true;
+};
+
 export const load = () => loadP || (loadP = (async () => {
   try {
     const d = await readJson(FILE);
     if (d && typeof d === 'object') data = { ...fresh(), ...d, days: d.days || {}, tracks: d.tracks || {} };
   } catch (e) { /* first run: no file yet */ }
+  if (dedupe()) { dirty = true; save(true); }
 })());
 
 const save = async (force) => {
@@ -74,6 +84,12 @@ const flush = (now = Date.now()) => {
   if (before > 0) { const pk = dayKey(new Date(now - d)); data.days[pk] = (data.days[pk] || 0) + before; }
   if (d - before > 0) data.days[day] = (data.days[day] || 0) + (d - before);
   if (cur) {
+    if (!data.tracks[cur.id]) {
+      // the same song may already be listed under another file id (e.g. it was removed and added again): take that entry over
+      const ident = identity(cur);
+      const old = ident && Object.keys(data.tracks).find((k) => identity(data.tracks[k]) === ident);
+      if (old) { data.tracks[cur.id] = data.tracks[old]; delete data.tracks[old]; }
+    }
     const t = data.tracks[cur.id] || (data.tracks[cur.id] = { name: cur.name, artist: cur.artist, album: cur.album, ms: 0, plays: 0 });
     t.name = cur.name; t.artist = cur.artist; t.album = cur.album;
     t.ms += d; t.last = now;
@@ -110,6 +126,7 @@ export const startTracking = () => {
     flush();
     cur = toCur(e.track);
     newSess();
+    if (dedupe(cur && cur.id)) dirty = true;
     save(true);
   });
 
@@ -167,6 +184,7 @@ export const exportStats = async () => {
 export const importStats = async (d) => {
   await load();
   data = { ...fresh(), ...d, days: d.days || {}, tracks: d.tracks || {} };
+  dedupe(cur && cur.id);
   newSess();
   dirty = true;
   notify();
