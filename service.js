@@ -7,7 +7,16 @@ module.exports = async function () {
   TrackPlayer.addEventListener(Event.RemotePause, () => TrackPlayer.pause());
   TrackPlayer.addEventListener(Event.RemoteStop, () => TrackPlayer.stop());
   TrackPlayer.addEventListener(Event.RemoteNext, () => TrackPlayer.skipToNext().catch(() => TrackPlayer.skip(0).catch(() => {})));
-  TrackPlayer.addEventListener(Event.RemotePrevious, () => TrackPlayer.skipToPrevious().catch(() => {}));
+  TrackPlayer.addEventListener(Event.RemotePrevious, async () => {
+    // same behaviour as the in-app button: restart the song if it is well in, otherwise go back (wrapping to the last song)
+    try {
+      const p = await TrackPlayer.getProgress();
+      if (p && p.position > 3) { await TrackPlayer.seekTo(0); saveResume(true); return; }
+    } catch (e) { /* fall through to skipping */ }
+    try { await TrackPlayer.skipToPrevious(); } catch (e) {
+      try { const q = await TrackPlayer.getQueue(); if (q.length) { await TrackPlayer.skip(q.length - 1); await TrackPlayer.play(); } } catch (e2) {}
+    }
+  });
   TrackPlayer.addEventListener(Event.RemoteSeek, async (e) => {
     try { await TrackPlayer.seekTo(e.position); } catch (err) { /* ignore */ }
     saveResume(true); // save only after the seek landed, otherwise the old position is written
