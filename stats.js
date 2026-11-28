@@ -49,7 +49,7 @@ const save = async (force) => {
   if (!dirty) return;
   const now = Date.now();
   if (writing) { if (force) setTimeout(() => save(true), 500); return; }
-  if (!force && now - lastSave < 10000) return;
+  if (!force && now - lastSave < 30000) return;
   writing = true; dirty = false; lastSave = now;
   try { await FileSystem.writeAsStringAsync(FILE, JSON.stringify(data)); } catch (e) { dirty = true; }
   writing = false;

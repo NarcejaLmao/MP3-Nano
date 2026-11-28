@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, TouchableOpacity, FlatList, StyleSheet, SafeAreaView, Platform, Animated, Easing, PanResponder, Alert, TextInput, ScrollView, Image, Modal, Pressable, Vibration, Linking, AppState, Switch, useWindowDimensions, PermissionsAndroid, StatusBar as RNStatusBar } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import { StatusBar } from 'expo-status-bar';
@@ -7,7 +7,7 @@ import { saveResume, readResume, suspendResume } from './resume';
 import { checkForUpdate, downloadAndInstall, CURRENT, RELEASES_URL, REPO } from './updater';
 import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
-import TrackPlayer, { Capability, AppKilledPlaybackBehavior, RepeatMode, State, Event, useActiveTrack, usePlaybackState, useProgress, useTrackPlayerEvents } from 'react-native-track-player';
+import TrackPlayer, { Capability, AppKilledPlaybackBehavior, RepeatMode, State, Event, useActiveTrack, usePlaybackState, useTrackPlayerEvents } from 'react-native-track-player';
 import * as DocumentPicker from 'expo-document-picker';
 import { load as loadStats, summarize, resetStats, fmtDur, exportStats, importStats } from './stats';
 import { dedupeTracks, makeKey, makeSeen } from './dedupe';
@@ -17,8 +17,14 @@ const PAL = [['#ff6a88', '#ff99ac'], ['#5ee7df', '#b490ca'], ['#f6d365', '#fda08
 const pal = (name = '') => PAL[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % PAL.length];
 const fmt = (ms) => { const s = Math.floor((ms || 0) / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
+// lazily-created Animated.Value (useRef(new Animated.Value()) allocates a throwaway value on every render)
+const useVal = (init) => { const r = useRef(null); if (r.current === null) r.current = new Animated.Value(init); return r.current; };
+
 /* ---------- glass surface ---------- */
-const USE_BLUR = true; // real blur is optional; the background is already soft
+// Real-time blur re-blurs everything behind it every frame, which is what made the app choppy
+// (especially over the drifting background). The frosted look is faked with translucent layers instead.
+// Set to true to bring the real blur back (looks a bit nicer, costs a lot of performance).
+const USE_BLUR = false;
 const Glass = ({ style, children, intensity = 45, round }) => (
   <View style={[g.glass, round && { borderRadius: 999 }, style]}>
     {USE_BLUR && <BlurView intensity={intensity} tint="dark" experimentalBlurMethod="dimezisBlurView" style={StyleSheet.absoluteFill} />}
@@ -33,9 +39,11 @@ const Glass = ({ style, children, intensity = 45, round }) => (
 const APressable = Animated.createAnimatedComponent(Pressable);
 // drop-in TouchableOpacity replacement: springy press-down scale + soft dim
 const Tap = ({ style, children, scaleTo = 0.93, activeOpacity, nudge = 0, rotate = 0, haptic = false, ...rest }) => {
-  const v = useRef(new Animated.Value(0)).current;
-  const n = useRef(new Animated.Value(0)).current;
-  const r = useRef(new Animated.Value(0)).current;
+  const v = useVal(0);
+  const nRef = useRef(null), rRef = useRef(null);
+  if (nudge && !nRef.current) nRef.current = new Animated.Value(0);
+  if (rotate && !rRef.current) rRef.current = new Animated.Value(0);
+  const n = nRef.current, r = rRef.current;
   const to = (x) => Animated.spring(v, { toValue: x, useNativeDriver: true, speed: 40, bounciness: x ? 0 : 10 }).start();
   const fire = (e) => {
     if (haptic) Vibration.vibrate(8);
@@ -55,7 +63,7 @@ const Tap = ({ style, children, scaleTo = 0.93, activeOpacity, nudge = 0, rotate
 };
 // text/blocks that slide + fade in whenever `k` changes (track titles, status line)
 const Swap = ({ k, style, children }) => {
-  const v = useRef(new Animated.Value(1)).current;
+  const v = useVal(1);
   const first = useRef(true);
   useEffect(() => {
     if (first.current) { first.current = false; return; }
@@ -66,7 +74,7 @@ const Swap = ({ k, style, children }) => {
 };
 // springy pop whenever `k` changes (hearts, play/pause icon)
 const Pop = ({ k, from = 0.55, style, children }) => {
-  const v = useRef(new Animated.Value(1)).current;
+  const v = useVal(1);
   const first = useRef(true);
   useEffect(() => {
     if (first.current) { first.current = false; return; }
@@ -77,16 +85,19 @@ const Pop = ({ k, from = 0.55, style, children }) => {
 };
 // list rows glide + fade in, staggered (only the first screenful so scrolling stays calm)
 const Enter = ({ i = 0, children }) => {
-  const early = i < 12;
-  const v = useRef(new Animated.Value(early ? 0 : 1)).current;
+  const early = useRef(i < 12).current; // decided once per row, so the row never remounts
+  const v = useRef(null);
+  if (early && !v.current) v.current = new Animated.Value(0);
   useEffect(() => {
-    if (early) Animated.timing(v, { toValue: 1, duration: 480, delay: i * 55, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+    if (early) Animated.timing(v.current, { toValue: 1, duration: 480, delay: i * 55, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
   }, []);
-  return <Animated.View style={{ opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [22, 0] }) }, { scale: v.interpolate({ inputRange: [0, 1], outputRange: [0.97, 1] }) }] }}>{children}</Animated.View>;
+  if (!early) return children;
+  const a = v.current;
+  return <Animated.View style={{ opacity: a, transform: [{ translateY: a.interpolate({ inputRange: [0, 1], outputRange: [22, 0] }) }, { scale: a.interpolate({ inputRange: [0, 1], outputRange: [0.97, 1] }) }] }}>{children}</Animated.View>;
 };
 // soft expanding ring behind the play button while music plays
 const PulseRing = ({ active, color }) => {
-  const burst = useRef(new Animated.Value(0)).current;
+  const burst = useVal(0);
   const first = useRef(true);
   useEffect(() => {
     if (first.current) { first.current = false; return; }
@@ -159,8 +170,10 @@ const readMeta = async (uri, id) => {
   const out = {};
   try {
     if (typeof atob !== 'function') return out;
-    const b = atob(await FileSystem.readAsStringAsync(uri, { encoding: B64, position: 0, length: 3145728 }));
-    if (b.slice(0, 3) !== 'ID3') return out;
+    // read the 10-byte header first, then only as much as the tag actually is (usually a few KB, not 3 MB)
+    const head = atob(await FileSystem.readAsStringAsync(uri, { encoding: B64, position: 0, length: 10 }));
+    if (head.slice(0, 3) !== 'ID3') return out;
+    const b = atob(await FileSystem.readAsStringAsync(uri, { encoding: B64, position: 0, length: Math.min(synch(head, 6) + 10, 3145728) }));
     const ver = b.charCodeAt(3);
     const end = Math.min(synch(b, 6) + 10, b.length);
     let p = 10;
@@ -196,15 +209,18 @@ const readMeta = async (uri, id) => {
 };
 
 /* ---------- living background ---------- */
+// The glow is drawn once into a GPU texture; the drifting animation then just moves that texture
+// instead of redrawing a pile of translucent circles every frame.
+const GLOW_STEPS = Array.from({ length: 14 }, (_, k) => 1 - k * (0.88 / 13));
 const Glow = ({ color, size, style }) => (
-  <View pointerEvents="none" style={[{ position: 'absolute', width: size, height: size, alignItems: 'center', justifyContent: 'center' }, style]}>
-    {[1, 0.86, 0.72, 0.58, 0.45, 0.33, 0.22, 0.12].map((f) => (
-      <View key={f} style={{ position: 'absolute', width: size * f, height: size * f, borderRadius: size, backgroundColor: color, opacity: 0.1 }} />
+  <View pointerEvents="none" renderToHardwareTextureAndroid style={[{ position: 'absolute', width: size, height: size, alignItems: 'center', justifyContent: 'center' }, style]}>
+    {GLOW_STEPS.map((f) => (
+      <View key={f} style={{ position: 'absolute', width: size * f, height: size * f, borderRadius: size, backgroundColor: color, opacity: 0.065 }} />
     ))}
   </View>
 );
 const Drift = ({ dx, dy, ms, paused, children }) => {
-  const v = useRef(new Animated.Value(0)).current;
+  const v = useVal(0);
   useEffect(() => {
     if (paused) return; // frozen in place (keeps its position) while the stats sheet's blur is on screen
     const e = Easing.inOut(Easing.sin);
@@ -244,18 +260,102 @@ const DIR = FileSystem.documentDirectory + 'music/';
 const STORE = FileSystem.documentDirectory + 'library.json';
 const RATES = [0.75, 1, 1.25, 1.5, 2];
 const SLEEPS = [0, 15, 30, 60];
+/* ---------- playback progress (isolated so the 1-per-second ticks only re-render these tiny components) ---------- */
+const PROG_EVENTS = [Event.PlaybackActiveTrackChanged, Event.PlaybackState];
+const useProg = (playing) => {
+  const [p, setP] = useState({ position: 0, duration: 0 });
+  const refresh = useCallback(async () => {
+    try {
+      const x = await TrackPlayer.getProgress();
+      setP((o) => (o.position === x.position && o.duration === x.duration ? o : { position: x.position, duration: x.duration }));
+    } catch (e) {}
+  }, []);
+  useTrackPlayerEvents(PROG_EVENTS, refresh);
+  useEffect(() => {
+    refresh();
+    if (!playing) return; // nothing to poll while paused
+    const id = setInterval(() => { if (AppState.currentState === 'active') refresh(); }, 1000);
+    return () => clearInterval(id);
+  }, [playing]);
+  return [p, refresh];
+};
+
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
+const SeekBar = React.memo(({ art, accent, playing, rate, onDur }) => {
+  const [p, refresh] = useProg(playing);
+  const [drag, setDrag] = useState(null);
+  const [bw, setBw] = useState(0);
+  const f = useVal(0);      // 0..1 position, driven natively so it glides between the 1s ticks
+  const knobS = useVal(1);
+  const live = useRef({ dur: 0, w: 1, x0: 0, lastPos: 0 });
+  const dur = p.duration * 1000;
+  const pos = p.position * 1000;
+  live.current.dur = dur; live.current.w = bw || 1;
+  const dragging = drag != null;
+  useEffect(() => { Animated.spring(knobS, { toValue: dragging ? 1.8 : 1, friction: 5, tension: 160, useNativeDriver: true }).start(); }, [dragging]);
+  useEffect(() => { if (dur && onDur) onDur(Math.round(dur)); }, [dur]);
+  useEffect(() => {
+    if (dragging) return;
+    const base = dur ? clamp01(pos / dur) : 0;
+    const jumped = Math.abs(pos - live.current.lastPos) > 2500; // seek or new song
+    live.current.lastPos = pos;
+    f.setValue(base);
+    if (playing && !jumped && dur) Animated.timing(f, { toValue: clamp01((pos + 1000 * (rate || 1)) / dur), duration: 1000, easing: Easing.linear, useNativeDriver: true }).start();
+  }, [p.position, p.duration, playing, dragging]);
+  const pan = useRef(PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onMoveShouldSetPanResponder: () => true,
+    onPanResponderTerminationRequest: () => false,
+    onPanResponderGrant: (e) => { const L = live.current; L.x0 = e.nativeEvent.locationX; const v = clamp01(L.x0 / L.w); f.setValue(v); setDrag(v); },
+    onPanResponderMove: (_, gs) => { const L = live.current; const v = clamp01((L.x0 + gs.dx) / L.w); f.setValue(v); setDrag(v); },
+    onPanResponderRelease: async (_, gs) => {
+      const L = live.current;
+      const v = clamp01((L.x0 + gs.dx) / L.w);
+      try { if (L.dur) await TrackPlayer.seekTo((v * L.dur) / 1000); await new Promise((r) => setTimeout(r, 120)); await refresh(); } catch (e) {}
+      setDrag(null);
+    },
+    onPanResponderTerminate: () => setDrag(null),
+  })).current;
+  const shown = dragging ? drag * dur : pos;
+  return (
+    <View style={{ alignSelf: 'stretch' }}>
+      <View style={s.barHit} {...pan.panHandlers} onLayout={(e) => setBw(e.nativeEvent.layout.width)}>
+        <View pointerEvents="none" style={s.bar}>
+          <Animated.View style={{ position: 'absolute', top: 0, bottom: 0, left: 0, width: bw, borderRadius: 3, overflow: 'hidden', transform: [{ translateX: f.interpolate({ inputRange: [0, 1], outputRange: [-bw, 0] }) }] }}>
+            <LinearGradient colors={[art[0], art[1]]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={{ flex: 1 }} />
+          </Animated.View>
+        </View>
+        <Animated.View pointerEvents="none" style={[s.knob, { left: 0, shadowColor: accent, transform: [{ translateX: f.interpolate({ inputRange: [0, 1], outputRange: [-7, bw - 7] }) }, { scale: knobS }] }]} />
+      </View>
+      <View style={s.times}>
+        <Text style={s.time}>{fmt(shown)}</Text>
+        <Text style={s.time}>-{fmt(dur - shown)}</Text>
+      </View>
+    </View>
+  );
+});
+
+const MiniBar = ({ accent, playing }) => {
+  const [p] = useProg(playing);
+  const pct = p.duration ? clamp01(p.position / p.duration) * 100 : 0;
+  return (
+    <View style={{ height: 3, marginHorizontal: 16, marginBottom: 8, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.16)', overflow: 'hidden' }}>
+      <View style={{ height: 3, width: `${pct}%`, borderRadius: 2, backgroundColor: accent }} />
+    </View>
+  );
+};
+
 /* ---------- persistent now-playing bar (Spotify style) ---------- */
-const MiniPlayer = ({ cur, playing, frac, accent, onToggle, onPrev, onNext, onOpen }) => {
-  const v = useRef(new Animated.Value(cur ? 1 : 0)).current;
+const MiniPlayer = ({ cur, playing, accent, onToggle, onPrev, onNext, onOpen }) => {
+  const v = useVal(cur ? 1 : 0);
   useEffect(() => { Animated.spring(v, { toValue: cur ? 1 : 0, friction: 8, tension: 70, useNativeDriver: true }).start(); }, [!!cur]);
   if (!cur) return null;
-  const pct = `${Math.max(0, Math.min(1, frac || 0)) * 100}%`;
   return (
     <Animated.View style={{ marginTop: 8, opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [90, 0] }) }] }}>
       <Glass intensity={60} style={{ borderRadius: 24 }}>
         <Tap onPress={onOpen} scaleTo={0.985} style={{ flexDirection: 'row', alignItems: 'center', padding: 8, paddingRight: 8 }}>
           {cur.cover
-            ? <Image source={{ uri: cur.cover }} style={{ width: 46, height: 46, borderRadius: 13 }} />
+            ? <Image resizeMethod="resize" fadeDuration={0} source={{ uri: cur.cover }} style={{ width: 46, height: 46, borderRadius: 13 }} />
             : <LinearGradient colors={pal(cur.name)} style={{ width: 46, height: 46, borderRadius: 13, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: '#fff', fontSize: 18 }}>♪</Text></LinearGradient>}
           <Swap k={cur.name} style={{ flex: 1, marginHorizontal: 12 }}>
             <Text numberOfLines={1} style={{ color: '#fff', fontSize: 15, fontWeight: '700' }}>{cur.name}</Text>
@@ -271,9 +371,7 @@ const MiniPlayer = ({ cur, playing, frac, accent, onToggle, onPrev, onNext, onOp
             <SkipIcon dir="r" c="#fff" s={11} />
           </Tap>
         </Tap>
-        <View style={{ height: 3, marginHorizontal: 16, marginBottom: 8, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.16)', overflow: 'hidden' }}>
-          <View style={{ height: 3, width: pct, borderRadius: 2, backgroundColor: accent }} />
-        </View>
+        <MiniBar accent={accent} playing={playing} />
       </Glass>
     </Animated.View>
   );
@@ -322,7 +420,7 @@ const UpdateModal = ({ upd, accent, onClose }) => {
 };
 
 const Pill = ({ on, label, onPress }) => {
-  const v = useRef(new Animated.Value(on ? 1 : 0)).current;
+  const v = useVal(on ? 1 : 0);
   useEffect(() => { Animated.timing(v, { toValue: on ? 1 : 0, duration: 260, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start(); }, [on]);
   return (
     <Tap onPress={onPress} style={[s.pill, { overflow: 'hidden' }]}>
@@ -402,8 +500,8 @@ const StatsSheet = React.memo(({ visible, onClose, accent, libCount }) => {
               {!S ? <Text style={s.stEmpty}>Loading…</Text> : full ? <View>
                 <Text style={s.stKick}>{full === 'songs' ? `${S.allSongs.length} SONGS  ·  MOST LISTENED FIRST` : `${S.allArtists.length} ARTISTS  ·  MOST LISTENED FIRST`}</Text>
                 {full === 'songs'
-                  ? S.allSongs.map((t, i) => <RankRow key={t.id} n={i + 1} title={t.name} sub={t.artist || 'Unknown artist'} right={`${fmtDur(t.ms)}  ·  ${t.plays}×`} />)
-                  : S.allArtists.map((a, i) => <RankRow key={a.name} n={i + 1} title={a.name} sub={plural(a.songs, 'song')} right={`${fmtDur(a.ms)}  ·  ${a.plays}×`} />)}
+                  ? S.allSongs.slice(0, 300).map((t, i) => <RankRow key={t.id} n={i + 1} title={t.name} sub={t.artist || 'Unknown artist'} right={`${fmtDur(t.ms)}  ·  ${t.plays}×`} />)
+                  : S.allArtists.slice(0, 300).map((a, i) => <RankRow key={a.name} n={i + 1} title={a.name} sub={plural(a.songs, 'song')} right={`${fmtDur(a.ms)}  ·  ${a.plays}×`} />)}
               </View> : <View>
               <Text style={s.stKick}>TOTAL LISTENING TIME</Text>
               <Text style={[s.stBig, { color: accent }]}>{fmtDur(S.totalMs)}</Text>
@@ -484,6 +582,40 @@ const ActionSheet = ({ data, onClose }) => !data ? null : (
   </Modal>
 );
 
+/* ---------- list rows: memoised, so a tick or a favourite toggle only re-renders the rows that changed ---------- */
+const keyOf = (x) => (x.isGroup ? 'g:' + x.gkey : x.uri);
+const SongRow = React.memo(({ item, on, eq, accent, plId, onPlay, onMore, onFav }) => (
+  <Tap onPress={() => onPlay(item.i)} onLongPress={() => onMore(item.i, plId)} activeOpacity={0.6}
+    style={[s.row, on && { backgroundColor: accent + '33', borderColor: accent + '66' }]}>
+    {item.cover ? <Image resizeMethod="resize" fadeDuration={0} source={{ uri: item.cover }} style={s.thumb} /> : <LinearGradient colors={pal(item.name)} style={s.thumb}><Text style={s.thumbT}>♪</Text></LinearGradient>}
+    <View style={s.rowMid}>
+      <Text style={[s.rowT, on && s.rowTOn]} numberOfLines={1}>{item.name}</Text>
+      <Text style={s.rowSub} numberOfLines={1}>{[item.artist, item.d ? fmt(item.d) : null].filter(Boolean).join('  ·  ') || ' '}</Text>
+    </View>
+    {eq && <Eq />}
+    <Tap onPress={() => onFav(item.i)} hitSlop={8}><Pop k={item.fav} from={0.4}><Text style={[s.heartSm, item.fav && { color: accent }]}>{item.fav ? '♥' : '♡'}</Text></Pop></Tap>
+  </Tap>
+), (a, b) => a.on === b.on && a.eq === b.eq && a.plId === b.plId && a.onPlay === b.onPlay
+  && (a.accent === b.accent || (!b.on && !b.item.fav))
+  && (a.item === b.item || (a.item.uri === b.item.uri && a.item.i === b.item.i && a.item.name === b.item.name && a.item.artist === b.item.artist
+    && a.item.cover === b.item.cover && a.item.d === b.item.d && a.item.fav === b.item.fav)));
+
+const GroupRow = React.memo(({ item, gtype, onOpen, onMore }) => {
+  const count = `${item.count} ${item.count === 1 ? 'song' : 'songs'}`;
+  const sub = item.isPlaylist ? count : gtype === 'album' ? [item.artists.size > 1 ? 'Various artists' : [...item.artists][0], count].filter(Boolean).join('  ·  ') : count;
+  const icon = item.isPlaylist ? '≡' : gtype === 'album' ? '◉' : '☺';
+  return (
+    <Tap onPress={() => onOpen(item, gtype)} onLongPress={item.isPlaylist ? () => onMore(item) : undefined} activeOpacity={0.6} style={s.row}>
+      {item.cover ? <Image resizeMethod="resize" fadeDuration={0} source={{ uri: item.cover }} style={s.thumb} /> : <LinearGradient colors={pal(item.gkey)} style={s.thumb}><Text style={s.thumbT}>{icon}</Text></LinearGradient>}
+      <View style={s.rowMid}>
+        <Text style={s.rowT} numberOfLines={1}>{item.gkey}</Text>
+        <Text style={s.rowSub} numberOfLines={1}>{sub}</Text>
+      </View>
+      <Text style={s.heartSm}>›</Text>
+    </Tap>
+  );
+});
+
 const REPEAT = { off: RepeatMode.Off, all: RepeatMode.Queue, one: RepeatMode.Track };
 const toRn = (x) => ({ id: x.uri, url: x.uri, title: x.name, artist: x.artist || 'Unknown artist', album: x.album, artwork: x.cover });
 const shuffleArr = (a) => { const r = [...a]; for (let i = r.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [r[i], r[j]] = [r[j], r[i]]; } return r; };
@@ -506,7 +638,6 @@ function Player() {
   const [query, setQuery] = useState('');
   const [msg, setMsg] = useState('');
   const [ready, setReady] = useState(false);
-  const [drag, setDrag] = useState(null);
   const [tab, setTab] = useState('all');
   const [az, setAz] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -524,16 +655,17 @@ function Player() {
   const [nameText, setNameText] = useState('');
   const active = useActiveTrack();
   const ps = usePlaybackState();
-  const prog = useProgress(statsOpen ? 3000 : 500); // the player UI behind the stats sheet doesn't need fast updates
   const playing = ps.state === State.Playing;
-  const pos = prog.position * 1000;
-  const dur = prog.duration * 1000;
-  const index = active ? tracks.findIndex((x) => x.uri === active.id) : -1;
+  const index = useMemo(() => (active ? tracks.findIndex((x) => x.uri === active.id) : -1), [tracks, active && active.id]);
   const st = useRef({});
-  st.current = { autoSync, az, folders, removed, playlists, tracks, index, shuffle, repeat, rate, dur, pos, playing, active };
-  const bar = useRef({ w: 1, x0: 0 });
-  const scale = useRef(new Animated.Value(0.88)).current;
-  const knobS = useRef(new Animated.Value(1)).current;
+  st.current = { autoSync, az, folders, removed, playlists, tracks, index, shuffle, repeat, rate, playing, active };
+  // stable handlers for the memoised rows
+  const act = useRef({});
+  const onPlay = useCallback((i) => act.current.playAt(i), []);
+  const onMoreSong = useCallback((i, plId) => setSheet({ type: 'song', i, plId: plId || null }), []);
+  const onMoreGroup = useCallback((item) => setSheet({ type: 'playlist', id: item.id }), []);
+  const openGroup = useCallback((item, gt) => setGroup(item.isPlaylist ? { type: 'playlist', id: item.id } : { type: gt, name: item.gkey }), []);
+  const scale = useVal(0.88);
   const listRef = useRef(null);
   const [upd, setUpd] = useState(null);
   const [updMsg, setUpdMsg] = useState('');
@@ -549,7 +681,6 @@ function Player() {
       else setUpdMsg(u.none ? (u.status === 404 ? `GitHub can't see ${REPO} (private or wrong name?)` : 'No releases yet') : u.version && !u.url ? 'No APK attached' : 'Up to date ✓');
     } catch (e) { setUpdMsg(e && e.message ? `Check failed: ${e.message}` : 'Check failed'); }
   };
-  useEffect(() => { Animated.spring(knobS, { toValue: drag != null ? 1.8 : 1, friction: 5, tension: 160, useNativeDriver: true }).start(); }, [drag != null]);
   const sleepTimer = useRef(null);
 
   const lastSaved = useRef(null);
@@ -559,28 +690,45 @@ function Player() {
   };
 
   const upgradeMeta = async (list) => {
-    const patches = {};
+    let patches = {};
+    const flushPatches = async () => {
+      const cur = patches; patches = {};
+      if (!Object.keys(cur).length) return;
+      setTracks((p) => p.map((x) => (cur[x.uri] ? { ...x, ...cur[x.uri] } : x)));
+      try {
+        const q = await TrackPlayer.getQueue();
+        for (let i = 0; i < q.length; i++) {
+          const pt = cur[q[i].id];
+          if (pt) await TrackPlayer.updateMetadataForTrack(i, { title: pt.name, artist: pt.artist || 'Unknown artist', album: pt.album, artwork: pt.cover });
+        }
+      } catch (e) {}
+    };
+    let n = 0;
     for (const x of list) {
       if (x.metaTried) continue;
       const id = x.uri.split('/').pop().replace(/\.[^.]+$/, '');
       const m = await readMeta(x.uri, id);
       patches[x.uri] = { metaTried: true, name: m.title || x.name, artist: m.artist || x.artist, album: m.album || x.album, cover: m.cover || x.cover };
+      await new Promise((r) => setTimeout(r, 40)); // breathe: keep the UI responsive while tags are read
+      if (++n % 25 === 0) await flushPatches();
     }
-    if (!Object.keys(patches).length) return;
-    setTracks((p) => p.map((x) => (patches[x.uri] ? { ...x, ...patches[x.uri] } : x)));
-    try {
-      const q = await TrackPlayer.getQueue();
-      for (let i = 0; i < q.length; i++) {
-        const pt = patches[q[i].id];
-        if (pt) await TrackPlayer.updateMetadataForTrack(i, { title: pt.name, artist: pt.artist || 'Unknown artist', album: pt.album, artwork: pt.cover });
-      }
-    } catch (e) {}
+    await flushPatches();
   };
 
   const loadQueue = async (list, startUri, o = {}) => {
     const sh = o.sh !== undefined ? o.sh : st.current.shuffle;
     const first = list.find((x) => x.uri === startUri);
     const q = sh && first ? [first, ...shuffleArr(list.filter((x) => x.uri !== startUri))] : list;
+    if (!sh && !o.pos) {
+      // same list already queued in the same order: just jump to the song instead of rebuilding the whole queue
+      try {
+        const cq = await TrackPlayer.getQueue();
+        if (cq.length === list.length && list.every((x, k) => cq[k].id === x.uri)) {
+          const at = list.findIndex((x) => x.uri === startUri);
+          if (at >= 0) { await TrackPlayer.skip(at); if (o.play) await TrackPlayer.play(); return; }
+        }
+      } catch (e) {}
+    }
     suspendResume(true);
     try {
       await TrackPlayer.reset();
@@ -610,7 +758,12 @@ function Player() {
         await FileSystem.makeDirectoryAsync(DIR, { intermediates: true });
         const d = JSON.parse(await FileSystem.readAsStringAsync(STORE));
         const present = [];
-        for (const x of d.tracks || []) if ((await FileSystem.getInfoAsync(x.uri)).exists) present.push(x);
+        const all = d.tracks || [];
+        for (let i = 0; i < all.length; i += 25) {
+          const chunk = all.slice(i, i + 25);
+          const ex = await Promise.all(chunk.map((x) => FileSystem.getInfoAsync(x.uri).then((r) => r.exists, () => true)));
+          chunk.forEach((x, k) => { if (ex[k]) present.push(x); });
+        }
         // Clean up duplicates a library may already contain (from older versions).
         const dd = dedupeTracks(present);
         const ok = dd.tracks;
@@ -632,8 +785,15 @@ function Player() {
     })();
     return () => clearTimeout(sleepTimer.current);
   }, []);
-  useEffect(() => { if (ready) save(); }, [tracks, index, shuffle, repeat, rate, ready, folders, removed, playlists, autoSync, az]);
-  useEffect(() => { if (!ready) return; const id = setInterval(() => { save(); saveResume(); }, 3000); return () => clearInterval(id); }, [ready]);
+  // the (potentially big) library file is only written shortly after something actually changed, never on a timer
+  const saveT = useRef(null);
+  useEffect(() => {
+    if (!ready) return;
+    clearTimeout(saveT.current);
+    saveT.current = setTimeout(save, 1500);
+    return () => clearTimeout(saveT.current);
+  }, [tracks, index, shuffle, repeat, rate, ready, folders, removed, playlists, autoSync, az]);
+  useEffect(() => { if (!ready) return; const id = setInterval(() => saveResume(), 5000); return () => clearInterval(id); }, [ready]);
   useEffect(() => {
     if (!ready) return;
     const sub = AppState.addEventListener('change', (x) => { if (x !== 'active') { save(); saveResume(true); } });
@@ -665,14 +825,17 @@ function Player() {
   };
   const next = () => TrackPlayer.skipToNext().catch(() => TrackPlayer.skip(0).then(() => TrackPlayer.play()).catch(() => {}));
   const prev = async () => {
-    if (st.current.pos > 3000) return TrackPlayer.seekTo(0);
+    const pr = await TrackPlayer.getProgress().catch(() => null);
+    if (pr && pr.position > 3) return TrackPlayer.seekTo(0);
     try { await TrackPlayer.skipToPrevious(); } catch (e) {
       try { const q = await TrackPlayer.getQueue(); await TrackPlayer.skip(q.length - 1); await TrackPlayer.play(); } catch (e2) {}
     }
   };
-  const seekBy = (ms) => {
-    const { pos: p, dur: d } = st.current;
-    if (d) TrackPlayer.seekTo(Math.max(0, Math.min(d - 500, p + ms)) / 1000);
+  const seekBy = async (ms) => {
+    try {
+      const { position, duration } = await TrackPlayer.getProgress();
+      if (duration) await TrackPlayer.seekTo(Math.max(0, Math.min(duration - 0.5, position + ms / 1000)));
+    } catch (e) {}
   };
   const applyShuffle = async (on) => {
     try {
@@ -691,7 +854,8 @@ function Player() {
     setSleep(n); clearTimeout(sleepTimer.current);
     if (n) sleepTimer.current = setTimeout(() => { TrackPlayer.pause().catch(() => {}); setSleep(0); }, n * 60000);
   };
-  const toggleFav = (i) => setTracks((p) => p.map((x, k) => (k === i ? { ...x, fav: !x.fav } : x)));
+  const toggleFav = useCallback((i) => setTracks((p) => p.map((x, k) => (k === i ? { ...x, fav: !x.fav } : x))), []);
+  act.current.playAt = playAt;
   const flash = (m) => { setMsg(m); setTimeout(() => setMsg(''), 2500); };
 
   /* ----- playlists ----- */
@@ -829,7 +993,7 @@ function Player() {
   useEffect(() => {
     if (!ready) return;
     syncRef.current();
-    const id = setInterval(() => syncRef.current(), 60000);
+    const id = setInterval(() => syncRef.current(), 300000);
     const sub = AppState.addEventListener('change', (x) => { if (x === 'active') syncRef.current(); });
     return () => { clearInterval(id); sub.remove(); };
   }, [ready]);
@@ -938,52 +1102,43 @@ function Player() {
     } },
   ]);
 
-  const pan = useRef(PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onMoveShouldSetPanResponder: () => true,
-    onPanResponderTerminationRequest: () => false,
-    onPanResponderGrant: (e) => { bar.current.x0 = e.nativeEvent.locationX; setDrag(Math.min(1, Math.max(0, bar.current.x0 / bar.current.w))); },
-    onPanResponderMove: (_, gs) => setDrag(Math.min(1, Math.max(0, (bar.current.x0 + gs.dx) / bar.current.w))),
-    onPanResponderRelease: (_, gs) => {
-      const f = Math.min(1, Math.max(0, (bar.current.x0 + gs.dx) / bar.current.w));
-      if (st.current.dur) TrackPlayer.seekTo((f * st.current.dur) / 1000);
-      setDrag(null);
-    },
-    onPanResponderTerminate: () => setDrag(null),
-  })).current;
-
   const cur = tracks[index];
-  const q = query.trim().toLowerCase();
+  const dq = useDeferredValue(query); // typing stays instant; the list catches up right behind it
+  const q = dq.trim().toLowerCase();
   const gtype = tab === 'albums' ? 'album' : 'artist';
-  const gkey = (x) => ((gtype === 'album' ? x.album : x.artist) || '').trim() || (gtype === 'album' ? 'Unknown album' : 'Unknown artist');
   const grouping = (tab === 'albums' || tab === 'artists' || tab === 'playlists') && !group;
   const inPlaylist = !!group && group.type === 'playlist';
   const plGroup = inPlaylist ? playlists.find((p) => p.id === group.id) : null;
-  const matches = (x) => !q || (x.name + ' ' + (x.artist || '')).toLowerCase().includes(q);
-  let shown;
-  if (inPlaylist) { // playlists keep their own order
-    const byUri = new Map(tracks.map((x, i) => [x.uri, { ...x, i }]));
-    shown = plGroup ? plGroup.uris.map((u) => byUri.get(u)).filter(Boolean).filter(matches) : [];
-  } else {
-    shown = tracks.map((x, i) => ({ ...x, i })).filter((x) => (tab !== 'fav' || x.fav)
-      && (!group || gkey(x).toLowerCase() === group.name.toLowerCase()) && matches(x));
-    if (az) shown = [...shown].sort((a, b) => a.name.localeCompare(b.name));
-  }
-  let groupsList = [];
-  if (grouping && tab === 'playlists') {
-    groupsList = playlists.filter((pl) => !q || pl.name.toLowerCase().includes(q)).map((pl) => {
-      const ts = pl.uris.map((u) => tracks.find((x) => x.uri === u)).filter(Boolean);
-      return { isGroup: true, isPlaylist: true, id: pl.id, gkey: pl.name, count: ts.length, cover: (ts.find((x) => x.cover) || {}).cover || null };
-    });
-  } else if (grouping) {
+  const shown = useMemo(() => {
+    const matches = (x) => !q || (x.name + ' ' + (x.artist || '')).toLowerCase().includes(q);
+    if (inPlaylist) { // playlists keep their own order
+      const byUri = new Map(tracks.map((x, i) => [x.uri, { ...x, i }]));
+      return plGroup ? plGroup.uris.map((u) => byUri.get(u)).filter(Boolean).filter(matches) : [];
+    }
+    const gk = (x) => ((gtype === 'album' ? x.album : x.artist) || '').trim() || (gtype === 'album' ? 'Unknown album' : 'Unknown artist');
+    let list = tracks.map((x, i) => ({ ...x, i })).filter((x) => (tab !== 'fav' || x.fav)
+      && (!group || gk(x).toLowerCase() === group.name.toLowerCase()) && matches(x));
+    if (az) list = [...list].sort((a, b) => a.name.localeCompare(b.name));
+    return list;
+  }, [tracks, playlists, tab, group, q, az]);
+  const groupsList = useMemo(() => {
+    if (!grouping) return [];
+    if (tab === 'playlists') {
+      const byUri = new Map(tracks.map((x) => [x.uri, x]));
+      return playlists.filter((pl) => !q || pl.name.toLowerCase().includes(q)).map((pl) => {
+        const ts = pl.uris.map((u) => byUri.get(u)).filter(Boolean);
+        return { isGroup: true, isPlaylist: true, id: pl.id, gkey: pl.name, count: ts.length, cover: (ts.find((x) => x.cover) || {}).cover || null };
+      });
+    }
+    const gk = (x) => ((gtype === 'album' ? x.album : x.artist) || '').trim() || (gtype === 'album' ? 'Unknown album' : 'Unknown artist');
     const m = new Map();
     tracks.forEach((x) => {
-      const k = gkey(x), lk = k.toLowerCase();
+      const k = gk(x), lk = k.toLowerCase();
       if (!m.has(lk)) m.set(lk, { isGroup: true, gkey: k, count: 0, cover: null, artists: new Set() });
       const g = m.get(lk); g.count++; if (!g.cover && x.cover) g.cover = x.cover; if (x.artist) g.artists.add(x.artist);
     });
-    groupsList = [...m.values()].filter((g) => !q || g.gkey.toLowerCase().includes(q)).sort((a, b) => a.gkey.localeCompare(b.gkey));
-  }
+    return [...m.values()].filter((g) => !q || g.gkey.toLowerCase().includes(q)).sort((a, b) => a.gkey.localeCompare(b.gkey));
+  }, [tracks, playlists, tab, grouping, q]);
   st.current.shown = shown;
   const sheetData = () => {
     if (!sheet) return null;
@@ -1008,14 +1163,16 @@ function Player() {
     items.push({ label: 'Remove from library', danger: true, onPress: () => remove(sheet.i) });
     return { title: t.name, sub: [t.artist, t.album].filter(Boolean).join(' — ') || 'Unknown artist', items };
   };
-  const frac = drag != null ? drag : dur ? pos / dur : 0;
   const art = pal(cur ? cur.name : 'x');
   const accent = art[0];
-  useEffect(() => {
-    if (cur && dur && Math.abs((cur.d || 0) - dur) > 1000) setTracks((p) => p.map((x, k) => (k === index ? { ...x, d: Math.round(dur) } : x)));
-  }, [dur, index]);
-  const rot = useRef(new Animated.Value(0)).current;
-  const enter = useRef(new Animated.Value(0)).current;
+  // remembers each song's length (shown in the list); reported by the seek bar, which owns the progress ticks
+  const onDur = useCallback((d) => {
+    const c = st.current;
+    const t = c.tracks[c.index];
+    if (t && Math.abs((t.d || 0) - d) > 1000) setTracks((p) => p.map((x) => (x.uri === t.uri ? { ...x, d } : x)));
+  }, []);
+  const rot = useVal(0);
+  const enter = useVal(0);
   const [layers, setLayers] = useState(() => [{ k: 0, colors: art, op: new Animated.Value(1) }]);
   const lastCols = useRef(art);
   const layerKey = useRef(0);
@@ -1039,18 +1196,30 @@ function Player() {
   const spinDeg = rot.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
   const enterStyle = { opacity: enter, transform: [{ translateY: enter.interpolate({ inputRange: [0, 1], outputRange: [28, 0] }) }] };
 
+  const renderItem = useCallback(({ item, index: ri }) => (
+    <Enter i={ri}>
+      {item.isGroup
+        ? <GroupRow item={item} gtype={gtype} onOpen={openGroup} onMore={onMoreGroup} />
+        : <SongRow item={item} on={item.i === index} eq={item.i === index && playing && !statsOpen} accent={accent} plId={plGroup ? plGroup.id : null} onPlay={onPlay} onMore={onMoreSong} onFav={toggleFav} />}
+    </Enter>
+  ), [gtype, index, playing, statsOpen, accent, plGroup && plGroup.id]);
+
   return (
     <View style={s.root}>
       <StatusBar style="light" />
       <LinearGradient colors={['#0a0920', '#15113a', '#0a0920']} style={StyleSheet.absoluteFill} />
       {layers.map((l) => <BgLayer key={l.k} colors={l.colors} op={l.op} paused={statsOpen} />)}
-      <BlurView pointerEvents="none" intensity={80} tint="dark" experimentalBlurMethod="dimezisBlurView" style={StyleSheet.absoluteFill} />
+      {USE_BLUR && <BlurView pointerEvents="none" intensity={80} tint="dark" experimentalBlurMethod="dimezisBlurView" style={StyleSheet.absoluteFill} />}
 
       <SafeAreaView style={s.safe}>
         <FlatList
               ref={listRef}
               data={grouping ? groupsList : shown}
-              keyExtractor={(x) => (x.isGroup ? 'g:' + x.gkey : x.uri)}
+              keyExtractor={keyOf}
+              initialNumToRender={10}
+              maxToRenderPerBatch={8}
+              windowSize={7}
+              updateCellsBatchingPeriod={50}
               showsVerticalScrollIndicator={false}
               contentContainerStyle={{ paddingBottom: 24 }}
               ListFooterComponent={tracks.length > 0 ? <Text style={s.hint}>Long-press a song for more options</Text> : null}
@@ -1076,8 +1245,8 @@ function Player() {
         <Animated.View style={enterStyle}>
           <Glass style={s.card}>
             <Animated.View style={[s.discWrap, { shadowColor: accent, transform: [{ scale }] }]}>
-              <Animated.View style={[s.disc, { transform: [{ rotate: spinDeg }] }]}>
-                {cur && cur.cover ? <Image source={{ uri: cur.cover }} style={s.discArt} /> : null}
+              <Animated.View renderToHardwareTextureAndroid style={[s.disc, { transform: [{ rotate: spinDeg }] }]}>
+                {cur && cur.cover ? <Image resizeMethod="resize" fadeDuration={0} source={{ uri: cur.cover }} style={s.discArt} /> : null}
                 {[0.93, 0.8, 0.67, 0.54].map((f) => <View key={f} style={[s.groove, { width: D * f, height: D * f, borderRadius: D }, cur && cur.cover && { borderColor: 'rgba(0,0,0,0.2)' }]} />)}
                 {cur && cur.cover ? (
                   <View style={s.spindle}><View style={s.hole} /></View>
@@ -1098,16 +1267,7 @@ function Player() {
             </View>
             <Swap k={cur ? cur.name : ''}><Text style={s.nowSub}>{msg || (cur ? [cur.artist, cur.album].filter(Boolean).join(' — ') || 'Unknown artist' : 'Add songs to get started')}</Text></Swap>
 
-            <View style={s.barHit} {...pan.panHandlers} onLayout={(e) => (bar.current.w = e.nativeEvent.layout.width)}>
-              <View pointerEvents="none" style={s.bar}>
-                <LinearGradient colors={[art[0], art[1]]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={[s.fill, { width: `${frac * 100}%` }]} />
-              </View>
-              <Animated.View pointerEvents="none" style={[s.knob, { left: `${frac * 100}%`, shadowColor: accent, transform: [{ translateX: -7 }, { scale: knobS }] }]} />
-            </View>
-            <View style={s.times}>
-              <Text style={s.time}>{fmt(drag != null ? drag * dur : pos)}</Text>
-              <Text style={s.time}>-{fmt(dur - (drag != null ? drag * dur : pos))}</Text>
-            </View>
+            <SeekBar art={art} accent={accent} playing={playing} rate={rate} onDur={onDur} />
 
             <View style={s.ctrls}>
               <Tap onPress={() => seekBy(-15000)} nudge={-9} style={s.sk2}><Text style={s.sk2T}>−15</Text></Tap>
@@ -1155,50 +1315,10 @@ function Player() {
 </Animated.View>
 </View>}
               ListEmptyComponent={<Text style={s.empty}>{inPlaylist && !q ? 'This playlist is empty. Long-press a song and choose "Add to playlist".' : tab === 'playlists' && !group && !q ? 'No playlists yet. Tap "New playlist" above.' : tracks.length ? 'No matches' : 'Tap + to add music from your phone'}</Text>}
-              renderItem={({ item, index: ri }) => <Enter i={ri}>{((item) => {
-                if (item.isGroup && item.isPlaylist) {
-                  return (
-                    <Tap onPress={() => setGroup({ type: 'playlist', id: item.id })} onLongPress={() => setSheet({ type: 'playlist', id: item.id })} activeOpacity={0.6} style={s.row}>
-                      {item.cover ? <Image source={{ uri: item.cover }} style={s.thumb} /> : <LinearGradient colors={pal(item.gkey)} style={s.thumb}><Text style={s.thumbT}>≡</Text></LinearGradient>}
-                      <View style={s.rowMid}>
-                        <Text style={s.rowT} numberOfLines={1}>{item.gkey}</Text>
-                        <Text style={s.rowSub} numberOfLines={1}>{plural(item.count, 'song')}</Text>
-                      </View>
-                      <Text style={s.heartSm}>›</Text>
-                    </Tap>
-                  );
-                }
-                if (item.isGroup) {
-                  const sub = gtype === 'album' ? [item.artists.size > 1 ? 'Various artists' : [...item.artists][0], `${item.count} ${item.count === 1 ? 'song' : 'songs'}`] : [`${item.count} ${item.count === 1 ? 'song' : 'songs'}`];
-                  return (
-                    <Tap onPress={() => setGroup({ type: gtype, name: item.gkey })} activeOpacity={0.6} style={s.row}>
-                      {item.cover ? <Image source={{ uri: item.cover }} style={s.thumb} /> : <LinearGradient colors={pal(item.gkey)} style={s.thumb}><Text style={s.thumbT}>{gtype === 'album' ? '◉' : '☺'}</Text></LinearGradient>}
-                      <View style={s.rowMid}>
-                        <Text style={s.rowT} numberOfLines={1}>{item.gkey}</Text>
-                        <Text style={s.rowSub} numberOfLines={1}>{sub.filter(Boolean).join('  ·  ')}</Text>
-                      </View>
-                      <Text style={s.heartSm}>›</Text>
-                    </Tap>
-                  );
-                }
-                const i = item.i;
-                const on = i === index;
-                return (
-                  <Tap onPress={() => playAt(i)} onLongPress={() => setSheet({ type: 'song', i, plId: plGroup ? plGroup.id : null })} activeOpacity={0.6}
-                    style={[s.row, on && { backgroundColor: accent + '33', borderColor: accent + '66' }]}>
-                    {item.cover ? <Image source={{ uri: item.cover }} style={s.thumb} /> : <LinearGradient colors={pal(item.name)} style={s.thumb}><Text style={s.thumbT}>♪</Text></LinearGradient>}
-                    <View style={s.rowMid}>
-                      <Text style={[s.rowT, on && s.rowTOn]} numberOfLines={1}>{item.name}</Text>
-                      <Text style={s.rowSub} numberOfLines={1}>{[item.artist, item.d ? fmt(item.d) : null].filter(Boolean).join('  ·  ') || ' '}</Text>
-                    </View>
-                    {on && playing && !statsOpen && <Eq />}
-                    <Tap onPress={() => toggleFav(i)} hitSlop={8}><Pop k={item.fav} from={0.4}><Text style={[s.heartSm, item.fav && { color: accent }]}>{item.fav ? '♥' : '♡'}</Text></Pop></Tap>
-                  </Tap>
-                );
-              })(item)}</Enter>}
+              renderItem={renderItem}
             />
         <UpdateModal upd={upd} accent={accent} onClose={() => setUpd(null)} />
-        <MiniPlayer cur={cur} playing={playing} frac={frac} accent={accent} onToggle={toggle} onPrev={prev} onNext={() => next(false)} onOpen={() => listRef.current && listRef.current.scrollToOffset({ offset: 0, animated: true })} />
+        <MiniPlayer cur={cur} playing={playing} accent={accent} onToggle={toggle} onPrev={prev} onNext={() => next(false)} onOpen={() => listRef.current && listRef.current.scrollToOffset({ offset: 0, animated: true })} />
       <Modal visible={settings} transparent animationType="slide" onRequestClose={() => setSettings(false)}>
         <Pressable style={s.sheetBack} onPress={() => setSettings(false)}>
           <Pressable style={s.sheet} onPress={() => {}}>
