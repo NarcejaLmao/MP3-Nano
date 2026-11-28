@@ -2,6 +2,11 @@ name: Build APK (no release)
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build, e.g. 1.2.0'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -22,11 +27,20 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Work out version
+      # The version is typed in when the workflow is run, same as the release workflow.
+      # versionCode is derived from it, so use a higher version than whatever is installed
+      # if you want to install over it.
+      - name: Check version
         id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          BASE=$(node -p "require('./app.json').expo.version")
-          VER="${BASE%.*}.${GITHUB_RUN_NUMBER}"
+          VER="${INPUT_VERSION#v}"
+          VER="${VER// /}"
+          if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must look like 1.2.0 (optionally with a leading v). Got: '$INPUT_VERSION'"
+            exit 1
+          fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           VER="$VER" node -e "
           const fs = require('fs');
