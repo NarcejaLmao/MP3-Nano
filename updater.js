@@ -51,7 +51,8 @@ async function viaWeb() {
   const html = h.ok ? await h.text() : '';
   const a = html.match(/href="([^"]+\/releases\/download\/[^"]+\.apk)"/i);
   if (!a) return { status: 200, version: tag };
-  const url = a[1].startsWith('http') ? a[1] : 'https://github.com' + a[1].replace(/&amp;/g, '&');
+  const href = a[1].replace(/&amp;/g, '&');
+  const url = href.startsWith('http') ? href : 'https://github.com' + href;
   return { status: 200, rel: { version: tag, notes: '', page: r.url, url, size: 0, name: decodeURIComponent(url.split('/').pop()) } };
 }
 
