@@ -1,10 +1,6 @@
-name: Build Android APK
+name: Build & Release APK
 
 on:
-  push:
-    branches: [main, master]
-    tags: ['v*']
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -26,19 +22,14 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # Every push to main/master gets its own version (major.minor from app.json + the run number),
-      # and a pushed tag like v1.2.0 uses that exact version. The app reports this version, and the
-      # in-app updater compares it with the release tag. versionCode is derived so installs go upward.
+      # Each manual run gets its own version (major.minor from app.json + the run number).
+      # The app reports this version, and the in-app updater compares it with the release tag.
+      # versionCode is derived so installs go upward.
       - name: Work out version
         id: ver
-        if: github.event_name != 'pull_request'
         run: |
           BASE=$(node -p "require('./app.json').expo.version")
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            VER="${GITHUB_REF_NAME#v}"
-          else
-            VER="${BASE%.*}.${GITHUB_RUN_NUMBER}"
-          fi
+          VER="${BASE%.*}.${GITHUB_RUN_NUMBER}"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           VER="$VER" node -e "
           const fs = require('fs');
@@ -77,11 +68,9 @@ jobs:
           path: android/app/build/outputs/apk/release/*.apk
 
       - name: Name the APK
-        if: github.event_name != 'pull_request'
         run: cp "$(ls android/app/build/outputs/apk/release/*.apk | head -1)" "MP3-Nano-v${{ steps.ver.outputs.version }}.apk"
 
       - name: Publish GitHub release with the APK
-        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
