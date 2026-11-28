@@ -5,7 +5,7 @@ import Constants from 'expo-constants';
 // In-app updater: looks at the newest GitHub release, and if it has an .apk and a higher
 // version than the installed app, offers to download it and hand it to the package installer.
 
-export const REPO = 'ArK40183/Mp3-Nano';
+export const REPO = 'NarcejaLmao/MP3-Nano';
 export const RELEASES_URL = `https://github.com/${REPO}/releases`;
 export const CURRENT = (Constants.expoConfig && Constants.expoConfig.version) || (Constants.manifest && Constants.manifest.version) || "0.0.0";
 
