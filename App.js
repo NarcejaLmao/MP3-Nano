@@ -983,11 +983,18 @@ function Player() {
     await importAssets(res.assets);
   };
 
+  // Android's folder access can hang forever on a slow or odd entry, which used to leave the app stuck on
+  // "Scanning folder…". Every call into it gets a time limit and falls back to `fallback` instead.
+  const withTimeout = (promise, ms, fallback) => new Promise((resolve) => {
+    const t = setTimeout(() => resolve(fallback), ms);
+    promise.then((v) => { clearTimeout(t); resolve(v); }, () => { clearTimeout(t); resolve(fallback); });
+  });
+
   // Walk a folder (and its subfolders). Files whose source URI is in `skip` are not touched again.
-  const walk = async (dirUri, out, skip, depth = 0) => {
+  const walk = async (dirUri, out, skip, depth = 0, onFound) => {
     const SAF = FileSystem.StorageAccessFramework;
-    let items = [];
-    try { items = await SAF.readDirectoryAsync(dirUri); } catch (e) { return; }
+    const items = await withTimeout(SAF.readDirectoryAsync(dirUri), 20000, null);
+    if (!items) return;
     const todo = [];
     for (const u of items) {
       const name = decodeURIComponent(u).split(/[\/:]/).pop() || '';
@@ -995,12 +1002,16 @@ function Player() {
         if (skip.has(u)) continue;
         const e = { uri: u, name, size: 0 };
         out.push(e); todo.push(e);
+        if (onFound) onFound(out.length);
       } else if (depth < 4 && !/\.\w{2,5}$/.test(name)) {
-        await walk(u, out, skip, depth + 1);
+        await walk(u, out, skip, depth + 1, onFound);
       }
     }
     for (let i = 0; i < todo.length; i += 8) {
-      await Promise.all(todo.slice(i, i + 8).map(async (e) => { try { const inf = await FileSystem.getInfoAsync(e.uri); e.size = inf.size || 0; } catch (err) {} }));
+      await Promise.all(todo.slice(i, i + 8).map(async (e) => {
+        const inf = await withTimeout(FileSystem.getInfoAsync(e.uri), 5000, null);
+        e.size = (inf && inf.size) || 0;
+      }));
     }
   };
   const knownSrc = () => new Set(st.current.tracks.map((x) => x.src).filter(Boolean));
@@ -1035,7 +1046,11 @@ function Player() {
       if (!st.current.folders.some((f) => f.uri === perm.directoryUri)) setFolders((p) => [...p, { uri: perm.directoryUri, name }]);
       setMsg('Scanning folder…');
       const found = [];
-      await walk(perm.directoryUri, found, knownSrc());
+      // returning from the folder picker also triggers an automatic sync: hold it off so the same folder isn't scanned twice at once
+      const owns = !syncing.current;
+      if (owns) syncing.current = true;
+      try { await walk(perm.directoryUri, found, knownSrc(), 0, (n) => setMsg(`Scanning folder… ${n} ${n === 1 ? 'song' : 'songs'} found`)); }
+      finally { if (owns) syncing.current = false; }
       if (!found.length) { setMsg(`Saved "${name}". New songs added to it will appear automatically`); setTimeout(() => setMsg(''), 3500); return; }
       await importAssets(found);
     } catch (e) { setMsg("Couldn't open that folder"); setTimeout(() => setMsg(''), 2500); }
