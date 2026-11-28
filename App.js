@@ -16,7 +16,7 @@ import { buildBackup, parseBackup, applyBackup } from './backup';
 
 const PAL = [['#ff6a88', '#ff99ac'], ['#5ee7df', '#b490ca'], ['#f6d365', '#fda085'], ['#667eea', '#764ba2'], ['#43e97b', '#38f9d7'], ['#fa709a', '#fee140']];
 const pal = (name = '') => PAL[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % PAL.length];
-const fmt = (ms) => { const s = Math.floor((ms || 0) / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const fmt = (ms) => { const s = Math.max(0, Math.floor((ms || 0) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
 // lazily-created Animated.Value (useRef(new Animated.Value()) allocates a throwaway value on every render)
 const useVal = (init) => { const r = useRef(null); if (r.current === null) r.current = new Animated.Value(init); return r.current; };
