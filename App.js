@@ -953,7 +953,10 @@ function Player() {
         await FileSystem.copyAsync({ from: a.uri, to: uri });
         const m = await readMeta(uri, id);
         added.push({ key, src: a.uri, uri, name: m.title || a.name.replace(/\.[^.]+$/, ''), artist: m.artist, album: m.album, cover: m.cover, fav: false, metaTried: true });
-      } catch (e) {}
+      } catch (e) {
+        // a failed copy can leave a partial file behind that no library entry points to: remove it
+        FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+      }
     }
     if (!added.length) { if (!silent) { setMsg('Nothing new was added'); setTimeout(() => setMsg(''), 2500); } return 0; }
     if (silent) { setMsg(`Added ${added.length} new ${added.length === 1 ? 'song' : 'songs'} from your folders`); setTimeout(() => setMsg(''), 3000); }
