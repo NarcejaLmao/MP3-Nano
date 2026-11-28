@@ -2,6 +2,11 @@ name: Build & Release APK
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, e.g. 1.2.0 (becomes tag v1.2.0)'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -22,14 +27,24 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # Each manual run gets its own version (major.minor from app.json + the run number).
-      # The app reports this version, and the in-app updater compares it with the release tag.
-      # versionCode is derived so installs go upward.
-      - name: Work out version
+      # The version is typed in when the workflow is run (no automatic numbering). The app reports
+      # this version, and the in-app updater compares it with the release tag. versionCode is
+      # derived from it so installs go upward, so use a higher version than the last release.
+      - name: Check version
         id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          BASE=$(node -p "require('./app.json').expo.version")
-          VER="${BASE%.*}.${GITHUB_RUN_NUMBER}"
+          VER="${INPUT_VERSION#v}"
+          VER="${VER// /}"
+          if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must look like 1.2.0 (optionally with a leading v). Got: '$INPUT_VERSION'"
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VER" >/dev/null 2>&1; then
+            echo "::error::A release/tag v$VER already exists. Enter a new version."
+            exit 1
+          fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           VER="$VER" node -e "
           const fs = require('fs');
