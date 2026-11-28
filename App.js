@@ -12,7 +12,8 @@ import * as DocumentPicker from 'expo-document-picker';
 import { load as loadStats, summarize, resetStats, fmtDur, exportStats, importStats, saveNow as saveStatsNow } from './stats';
 import { writeAtomic, readJson } from './storage';
 import { dedupeTracks, makeKey, makeSeen } from './dedupe';
-import { buildBackup, parseBackup, applyBackup } from './backup';
+import { buildBackup, parseBackup, applyBackup, describeBackup, pendingCount } from './backup';
+import { runAuto, setFolder as setBackupFolder, clearFolder as clearBackupFolder, snapshotBeforeRestore, listSnapshots, readSnapshot, getStatus as backupStatus, stamp as backupStamp, whenLabel } from './autobackup';
 
 const PAL = [['#ff6a88', '#ff99ac'], ['#5ee7df', '#b490ca'], ['#f6d365', '#fda085'], ['#667eea', '#764ba2'], ['#43e97b', '#38f9d7'], ['#fa709a', '#fee140']];
 const pal = (name = '') => PAL[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % PAL.length];
@@ -253,6 +254,8 @@ const Eq = () => {
 
 const DIR = FileSystem.documentDirectory + 'music/';
 const STORE = FileSystem.documentDirectory + 'library.json';
+const PENDING = FileSystem.documentDirectory + 'pending-restore.json';
+const PENDING_MAX_AGE = 60 * 24 * 3600 * 1000;
 const RATES = [0.75, 1, 1.25, 1.5, 2];
 const SLEEPS = [0, 15, 30, 60];
 /* ---------- playback progress (isolated so the 1-per-second ticks only re-render these tiny components) ---------- */
@@ -450,7 +453,7 @@ const SRow = ({ label, value, onPress, right, danger }) => (
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const fmtDate = (ts) => { const d = new Date(ts); return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`; };
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const plural = (n, w, pl) => `${n} ${n === 1 ? w : (pl || w + 's')}`;
 
 const BarsIcon = () => (
   <View style={{ flexDirection: 'row', alignItems: 'flex-end', height: 18 }}>
@@ -817,7 +820,7 @@ function Player() {
   useEffect(() => { if (!ready) return; const id = setInterval(() => saveResume(), 5000); return () => clearInterval(id); }, [ready]);
   useEffect(() => {
     if (!ready) return;
-    const sub = AppState.addEventListener('change', (x) => { if (x !== 'active') { save(); saveResume(true); saveStatsNow().catch(() => {}); } });
+    const sub = AppState.addEventListener('change', (x) => { if (x !== 'active') { save(); saveResume(true); saveStatsNow().catch(() => {}).then(() => autoBackup(false)); } });
     return () => sub.remove();
   }, [ready]);
   useEffect(() => { if (ready && !playing) saveResume(true); }, [playing, ready]);
@@ -1058,27 +1061,123 @@ function Player() {
   const removeFolder = (f) => { setFolders((p) => p.filter((x) => x.uri !== f.uri)); setMsg(`Stopped syncing "${f.name}" (songs kept)`); setTimeout(() => setMsg(''), 2500); };
 
   /* ----- backup & restore (playlists, favorites, listening stats, preferences) ----- */
+  const [ab, setAb] = useState({ lastAt: 0, folderName: '', folderAt: 0, error: '' });
+  const [pendingN, setPendingN] = useState(0);
+  const pendingRef = useRef(null);
+  const refreshAb = async () => { try { setAb(await backupStatus()); } catch (e) {} };
+
+  const makeBackup = async () => {
+    const c = st.current;
+    return buildBackup({ tracks: c.tracks, playlists: c.playlists, prefs: { repeat: c.repeat, rate: c.rate, autoSync: c.autoSync, az: c.az }, stats: await exportStats(), folderNames: c.folders.map((f) => f.name), appVersion: CURRENT });
+  };
+  const autoBackup = async (force) => {
+    try { const r = await runAuto(await makeBackup(), { force }); refreshAb(); return r; } catch (e) { return null; }
+  };
+  useEffect(() => {
+    if (!ready) return;
+    refreshAb();
+    const t = setTimeout(() => autoBackup(false), 20000); // shortly after start, once the library has settled
+    return () => clearTimeout(t);
+  }, [ready]);
+
+  // Items from a restore that point at songs not in the library yet. They are kept on disk and filled in
+  // automatically as soon as those songs are added, for up to PENDING_MAX_AGE.
+  const setPending = (p) => {
+    pendingRef.current = p && pendingCount(p) ? p : null;
+    setPendingN(pendingRef.current ? pendingCount(pendingRef.current) : 0);
+    if (pendingRef.current) writeAtomic(PENDING, JSON.stringify(pendingRef.current)).catch(() => {});
+    else FileSystem.deleteAsync(PENDING, { idempotent: true }).catch(() => {});
+  };
+  useEffect(() => {
+    readJson(PENDING).then((d) => {
+      if (d && d.kind === 'pending' && Date.now() - (d.createdAt || 0) < PENDING_MAX_AGE) { pendingRef.current = d; setPendingN(pendingCount(d)); }
+      else if (d) FileSystem.deleteAsync(PENDING, { idempotent: true }).catch(() => {});
+    }).catch(() => {});
+  }, []);
+  const applyStateFrom = (r) => {
+    if (r.favUris) setTracks((p) => p.map((x) => ((!!x.fav) === r.favUris.has(x.uri) ? x : { ...x, fav: r.favUris.has(x.uri) })));
+    if (r.playlists) setPlaylists(r.playlists);
+  };
+  useEffect(() => {
+    const p = pendingRef.current;
+    if (!ready || !p) return;
+    const c = st.current;
+    const r = applyBackup(p, c.tracks, { mode: 'merge', parts: { playlists: true, favorites: true, stats: false, prefs: false }, onlyExistingPlaylists: true, current: { favUris: new Set(c.tracks.filter((t) => t.fav).map((t) => t.uri)), playlists: c.playlists } });
+    if (!r.added.favorites && !r.added.playlistSongs) return;
+    applyStateFrom(r);
+    setPending(r.pending);
+    flash(`Filled in ${plural(r.added.playlistSongs + r.added.favorites, 'item')} from your backup`);
+  }, [tracks.length, ready]);
+  const clearPending = () => Alert.alert('Forget waiting songs?', `${plural(pendingN, 'song')} from your backup ${pendingN === 1 ? 'is' : 'are'} still waiting to be filled into your playlists and favorites once added to the library. Forget them?`, [
+    { text: 'Keep waiting', style: 'cancel' },
+    { text: 'Forget', style: 'destructive', onPress: () => setPending(null) },
+  ]);
+
+  // Export: a backup file in a folder you choose.
   const doExport = async () => {
     try {
-      const SAF = FileSystem.StorageAccessFramework;
-      const perm = await SAF.requestDirectoryPermissionsAsync();
+      const perm = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
       if (!perm.granted) return;
-      const c = st.current;
-      const stats = await exportStats();
-      const b = buildBackup({ tracks: c.tracks, playlists: c.playlists, prefs: { repeat: c.repeat, rate: c.rate, autoSync: c.autoSync, az: c.az }, stats, appVersion: CURRENT });
-      const d = new Date();
-      const p2 = (n) => String(n).padStart(2, '0');
-      const name = `mp3-nano-backup-${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}`;
-      const uri = await SAF.createFileAsync(perm.directoryUri, name, 'application/json');
-      await FileSystem.writeAsStringAsync(uri, JSON.stringify(b, null, 2));
-      Alert.alert('Backup saved', `${name}.json was saved to the folder you picked.\n\n${b.playlists.length} playlists, ${b.favorites.length} favorites and your listening stats are in it.`);
+      const b = await makeBackup();
+      const name = `mp3-nano-backup-${backupStamp()}`;
+      const text = JSON.stringify(b, null, 2);
+      const uri = await FileSystem.StorageAccessFramework.createFileAsync(perm.directoryUri, name, 'application/json');
+      await FileSystem.writeAsStringAsync(uri, text);
+      const back = await FileSystem.readAsStringAsync(uri); // check what was written is complete
+      if (back.length !== text.length) throw new Error('verify failed');
+      Alert.alert('Backup saved', `${name}.json was saved to the folder you picked and checked.\n\n${plural(b.playlists.length, 'playlist')}, ${plural(b.favorites.length, 'favorite')} and your listening stats are in it.`);
     } catch (e) { flash("Couldn't save the backup"); }
   };
   const exportBackup = () => {
     setSettings(false);
-    Alert.alert('Export backup', 'Saves your playlists, favorites, listening stats and preferences to a file. Your songs are not included.\n\nPick a folder to save it in. Android doesn\'t let apps use the top-level Downloads folder, so choose another one, such as Documents or a new folder.', [
+    Alert.alert('Export backup', 'Saves your playlists, favorites, listening stats and preferences to a file. Your songs are not included.\n\nPick a folder to save it in. Android doesn\'t let apps use the top-level Downloads folder, so choose another one, such as Documents or a new folder.\n\nTip: Settings > Backup > Automatic backups can do this for you.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Choose folder', onPress: () => setTimeout(doExport, 300) },
+    ]);
+  };
+
+  // Restore: always keeps a copy of the current data first, and can merge instead of replace.
+  const performRestore = async (b, mode) => {
+    try {
+      setMsg('Restoring…');
+      const c = st.current;
+      try { await snapshotBeforeRestore(await makeBackup()); }
+      catch (e) { if (mode === 'replace') { flash("Couldn't save a safety copy first, so nothing was changed"); return; } }
+      const r = applyBackup(b, c.tracks, { mode, current: { favUris: new Set(c.tracks.filter((t) => t.fav).map((t) => t.uri)), playlists: c.playlists, stats: await exportStats() } });
+      applyStateFrom(r);
+      setGroup(null);
+      if (r.prefs.repeat) setRepeat(r.prefs.repeat);
+      if (r.prefs.rate) setRate(r.prefs.rate);
+      if (r.prefs.autoSync !== undefined) setAutoSync(r.prefs.autoSync);
+      if (r.prefs.az !== undefined) setAz(r.prefs.az);
+      if (r.stats) await importStats(r.stats);
+      setPending(r.pending);
+      setMsg('');
+      const lines = [];
+      if (mode === 'merge') lines.push(`Added ${plural(r.added.playlists, 'playlist')}, ${plural(r.added.playlistSongs, 'playlist entry', 'playlist entries')} and ${plural(r.added.favorites, 'favorite')}.`);
+      else lines.push(`Restored ${plural(r.playlistCount, 'playlist')} and ${plural(r.favCount, 'favorite')}${r.stats ? ', plus your listening stats and preferences' : ''}.`);
+      if (r.matchedByTitle) lines.push(`${plural(r.matchedByTitle, 'song')} had a different file name or size and was matched by title and artist.`);
+      if (r.missingSongs) lines.push(`${plural(r.missingSongs, 'song')} from the backup ${r.missingSongs === 1 ? "isn't" : "aren't"} in your library yet. Add them and they'll be filled into your playlists and favorites automatically.`);
+      lines.push('What you had before was saved. To undo, go to Settings > Backup > Automatic backups and pick the "Before restore" entry.');
+      Alert.alert('Backup restored', lines.join('\n\n'));
+      autoBackup(false);
+    } catch (e) { setMsg(''); flash("Couldn't restore the backup"); }
+  };
+  const confirmRestore = (text, source) => {
+    const parsed = parseBackup(text);
+    if (!parsed.ok) { Alert.alert("Can't restore", parsed.error); return; }
+    const b = parsed.backup;
+    const d = describeBackup(b);
+    const pre = applyBackup(b, st.current.tracks, { mode: 'replace' });
+    const when = d.date ? whenLabel(d.date.getTime()) : 'an unknown date';
+    const lines = [`${source ? source + ': ' : ''}${when}. ${plural(d.playlists, 'playlist')}, ${plural(d.favorites, 'favorite')}${d.stats ? ', listening stats' : ''}.`,
+      'Merge adds this to what you have now. Replace swaps your playlists, favorites, stats and preferences for the backup.'];
+    if (pre.missingSongs) lines.push(`${plural(pre.missingSongs, 'song')} in the backup ${pre.missingSongs === 1 ? "isn't" : "aren't"} in your library yet. They will be filled in automatically when you add them.`);
+    lines.push('Your current data is saved first, so you can undo.');
+    Alert.alert('Restore backup?', lines.join('\n\n'), [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Merge', onPress: () => performRestore(b, 'merge') },
+      { text: 'Replace', style: 'destructive', onPress: () => performRestore(b, 'replace') },
     ]);
   };
   const doRestore = async () => {
@@ -1088,33 +1187,41 @@ function Player() {
       const uri = res.assets[0].uri;
       let text = '';
       try { text = await FileSystem.readAsStringAsync(uri); } finally { FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {}); }
-      const parsed = parseBackup(text);
-      if (!parsed.ok) { Alert.alert("Can't restore", parsed.error); return; }
-      const b = parsed.backup;
-      const pre = applyBackup(b, st.current.tracks);
-      const when = b.exportedAt ? new Date(b.exportedAt).toLocaleDateString() : 'an unknown date';
-      const lines = [`Backup from ${when}: ${pre.playlistCount} playlists, ${pre.favCount} favorites${b.stats ? ' and listening stats' : ''}.`, 'This replaces your current playlists, favorites, listening stats and preferences.'];
-      if (pre.missingSongs) lines.push(`${pre.missingSongs} ${pre.missingSongs === 1 ? 'song' : 'songs'} in the backup ${pre.missingSongs === 1 ? "isn't" : "aren't"} in your library and will be skipped. Add your songs first, then restore again to include them.`);
-      Alert.alert('Restore backup?', lines.join('\n\n'), [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Restore', style: 'destructive', onPress: async () => {
-          try {
-            const r = applyBackup(b, st.current.tracks); // recomputed so it matches the library as it is now
-            setTracks((p) => p.map((x) => ((!!x.fav) === r.favUris.has(x.uri) ? x : { ...x, fav: r.favUris.has(x.uri) })));
-            setPlaylists(r.playlists);
-            setGroup(null);
-            if (r.prefs.repeat) setRepeat(r.prefs.repeat);
-            if (r.prefs.rate) setRate(r.prefs.rate);
-            if (r.prefs.autoSync !== undefined) setAutoSync(r.prefs.autoSync);
-            if (r.prefs.az !== undefined) setAz(r.prefs.az);
-            if (r.stats) await importStats(r.stats);
-            flash('Backup restored');
-          } catch (e) { flash("Couldn't restore the backup"); }
-        } },
-      ]);
+      confirmRestore(text, 'Backup from');
     } catch (e) { flash("Couldn't read that file"); }
   };
   const restoreBackup = () => { setSettings(false); setTimeout(doRestore, 300); };
+  const restoreSnapshot = async (x) => {
+    try { confirmRestore(await readSnapshot(x.name), x.kind === 'pre' ? 'Saved before a restore' : 'Automatic backup from'); }
+    catch (e) { flash("Couldn't read that backup"); }
+  };
+
+  // Automatic backups sheet.
+  const openBackups = async () => {
+    const [list] = await Promise.all([listSnapshots(), refreshAb()]);
+    setSheet({ type: 'backups', list });
+  };
+  const backupNow = async () => {
+    flash('Backing up…');
+    const r = await autoBackup(true);
+    if (!r) flash("Couldn't back up");
+    else if (r.error) flash(r.error);
+    else flash(r.folder ? 'Backed up, and saved to your folder' : 'Backed up inside the app');
+  };
+  const chooseBackupFolder = () => Alert.alert('Backup folder', 'Pick a folder and the app will keep its latest backups there automatically. Unlike the copies inside the app, they survive uninstalling, so this is the one to use for a new phone.\n\nAndroid doesn\'t let apps use the top-level Downloads folder, so choose another one, such as Documents or a new folder.', [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Choose folder', onPress: async () => {
+      try {
+        const perm = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
+        if (!perm.granted) return;
+        const name = decodeURIComponent(perm.directoryUri).split(/[\/:]/).filter(Boolean).pop() || 'Folder';
+        await setBackupFolder(perm.directoryUri, name);
+        const r = await autoBackup(true);
+        flash(r && r.folder ? `Saving backups to "${name}"` : (r && r.error) || "Couldn't write to that folder");
+      } catch (e) { flash("Couldn't use that folder"); }
+    } },
+  ]);
+  const stopBackupFolder = async () => { await clearBackupFolder(); refreshAb(); flash('Stopped saving backups to the folder'); };
 
   const clearAll = () => Alert.alert('Remove all songs?', 'This deletes every song from this app. Your original files are not touched.', [
     { text: 'Cancel', style: 'cancel' },
@@ -1185,6 +1292,16 @@ function Player() {
   st.current.shown = shown;
   const sheetData = () => {
     if (!sheet) return null;
+    if (sheet.type === 'backups') {
+      const items = [
+        { label: 'Back up now', onPress: backupNow },
+        ab.folderName ? { label: `Folder: ${ab.folderName}`, value: '›', onPress: chooseBackupFolder } : { label: 'Also save to a folder…', value: '›', onPress: chooseBackupFolder },
+      ];
+      if (ab.folderName) items.push({ label: 'Stop saving to folder', onPress: stopBackupFolder });
+      sheet.list.slice(0, 10).forEach((x) => items.push({ label: x.label, value: x.kind === 'pre' ? 'Before restore' : 'Auto', onPress: () => restoreSnapshot(x) }));
+      const sub = ab.error || (ab.lastAt ? `Last backup ${whenLabel(ab.lastAt)}${ab.folderName ? ' · folder on' : ' · phone only'}` : 'Tap a backup below to restore it');
+      return { title: 'Automatic backups', sub, items };
+    }
     if (sheet.type === 'playlist') {
       const pl = playlists.find((x) => x.id === sheet.id);
       if (!pl) return null;
@@ -1394,8 +1511,10 @@ function Player() {
                 <SRow label="Listening stats" value="›" onPress={() => { setSettings(false); setTimeout(() => setStatsOpen(true), 300); }} />
 
                 <Text style={s.setSec}>BACKUP</Text>
+                <SRow label="Automatic backups" value={ab.error ? '⚠' : ab.folderName ? 'Folder ✓' : 'On'} onPress={() => { setSettings(false); setTimeout(openBackups, 300); }} />
                 <SRow label="Export backup" value="›" onPress={exportBackup} />
                 <SRow label="Restore from backup" value="›" onPress={restoreBackup} />
+                {pendingN > 0 && <SRow label="Songs waiting from backup" value={String(pendingN)} onPress={clearPending} />}
 
                 <Text style={s.setSec}>ABOUT</Text>
                 <SRow label="Check for updates" value={updMsg || '›'} onPress={checkNow} />

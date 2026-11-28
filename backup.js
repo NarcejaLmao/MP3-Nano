@@ -4,10 +4,19 @@
 // Songs inside the app are stored under random internal file names, which differ on every install,
 // so a backup describes songs by a portable id (file name + size, the same key the duplicate check
 // uses) and restore maps those ids back onto whatever songs are in the library right now.
+//
+// Format 2 (this file) adds on top of format 1:
+//   - a checksum, so a damaged or half-copied file is caught instead of silently restoring garbage
+//   - song details (title/artist/album) next to each id, so a song whose file name or size changed
+//     (re-tagged, re-encoded, renamed) is still matched by title + artist
+//   - merge mode, which adds to the current data instead of replacing it
+//   - "pending" items: playlist entries and favorites for songs that aren't in the library yet, which
+//     the app fills in by itself once those songs are added
+// Format 1 files are still read.
 
 import { normKey } from './dedupe';
 
-export const FORMAT = 1;
+export const FORMAT = 2;
 const REPEATS = ['off', 'all', 'one'];
 const RATES = [0.75, 1, 1.25, 1.5, 2];
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -16,6 +25,27 @@ const num = (v) => (typeof v === 'number' && isFinite(v) && v >= 0 ? v : 0);
 const str = (v) => (typeof v === 'string' ? v.slice(0, 300) : '');
 
 export const songId = (t) => normKey(t && t.key) || `n:${normKey((t && t.name) || '')}|${normKey((t && t.artist) || '')}`;
+
+// Looser identity used when the exact id isn't found: same title and same (non-empty) artist.
+const metaKey = (m) => {
+  const n = normKey(m && m.name), a = normKey(m && m.artist);
+  return n && a ? `${n}|${a}` : '';
+};
+
+// FNV-1a: tiny, dependency-free, plenty to catch truncation or bit-rot (it is not a security feature).
+export const checksum = (s) => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return `${h.toString(16).padStart(8, '0')}-${s.length}`;
+};
+
+const bodyOf = (b) => JSON.stringify({ prefs: b.prefs, songs: b.songs, favorites: b.favorites, playlists: b.playlists, stats: b.stats, folders: b.folders });
+
+// Changes whenever playlists, favorites or preferences change (but not for every second of listening).
+export const signature = (b) => checksum(JSON.stringify({ prefs: b.prefs, favorites: b.favorites, playlists: b.playlists, n: Object.keys(b.songs || {}).length }));
+
+// Nothing worth keeping in it: used so an automatic backup never rotates good copies out for a blank one.
+export const isEmptyBackup = (b) => !(b.playlists && b.playlists.length) && !(b.favorites && b.favorites.length) && !(b.stats && b.stats.totalMs > 0);
 
 // Merge stat entries that end up under the same id (e.g. the same song played from two copies).
 function addTrackStats(into, id, t) {
@@ -47,78 +77,203 @@ function rekeyStats(stats, map) {
   return { ...s, tracks };
 }
 
-export function buildBackup({ tracks = [], playlists = [], prefs = {}, stats = null, appVersion = '' }) {
+// Combine two sets of stats without double counting: if both contain the same day or song (e.g. you
+// restore your own backup onto the phone it came from) the larger figure wins instead of the sum.
+export function mergeStats(a, b) {
+  const x = cleanStats(a), y = cleanStats(b);
+  const days = { ...x.days };
+  for (const k of Object.keys(y.days)) days[k] = Math.max(days[k] || 0, y.days[k]);
+  const tracks = { ...x.tracks };
+  for (const id of Object.keys(y.tracks)) {
+    const t = y.tracks[id], c = tracks[id];
+    if (!c) { tracks[id] = t; continue; }
+    const newer = (t.last || 0) > (c.last || 0) ? t : c;
+    tracks[id] = { ...c, name: newer.name, artist: newer.artist, album: newer.album, ms: Math.max(c.ms, t.ms), plays: Math.max(c.plays, t.plays) };
+    const last = Math.max(c.last || 0, t.last || 0);
+    if (last) tracks[id].last = last;
+  }
+  const sumDays = Object.values(days).reduce((p, v) => p + v, 0);
+  const sumPlays = Object.values(tracks).reduce((p, t) => p + t.plays, 0);
+  return { v: 1, since: Math.min(x.since, y.since), totalMs: Math.max(x.totalMs, y.totalMs, sumDays), plays: Math.max(x.plays, y.plays, sumPlays), days, tracks };
+}
+
+export function buildBackup({ tracks = [], playlists = [], prefs = {}, stats = null, folderNames = [], appVersion = '' }) {
   const idByUri = {};
   const songs = {};
   for (const t of tracks) {
     const id = songId(t);
     idByUri[t.uri] = id;
-    songs[id] = { name: str(t.name), artist: str(t.artist) };
+    songs[id] = { name: str(t.name), artist: str(t.artist), album: str(t.album) };
   }
-  return {
+  const b = {
     app: 'mp3-nano',
     format: FORMAT,
     appVersion: String(appVersion || ''),
     exportedAt: new Date().toISOString(),
     prefs: { repeat: prefs.repeat, rate: prefs.rate, autoSync: prefs.autoSync, az: prefs.az },
-    songs, // id -> title/artist, only so the file is readable
+    songs, // id -> title/artist/album: lets restore match renamed files, and keeps the file readable
     favorites: tracks.filter((t) => t.fav).map(songId),
     playlists: playlists.map((p) => ({ id: p.id, name: p.name, songs: (p.uris || []).map((u) => idByUri[u]).filter(Boolean) })),
     stats: rekeyStats(stats, idByUri),
+    folders: (folderNames || []).map(str).filter(Boolean), // names only (informational): folder access can't move between installs
   };
+  b.checksum = checksum(bodyOf(b));
+  return b;
 }
 
 // Text of a backup file -> { ok: true, backup } or { ok: false, error }.
 export function parseBackup(text) {
   let b;
-  try { b = JSON.parse(text); } catch (e) { return { ok: false, error: "That file isn't a valid backup" }; }
+  try { b = JSON.parse(String(text).replace(/^\uFEFF/, '')); } catch (e) { return { ok: false, error: "That file isn't a valid backup" }; }
   if (!b || b.app !== 'mp3-nano' || typeof b.format !== 'number') return { ok: false, error: "That isn't an MP3 Nano backup" };
   if (b.format > FORMAT) return { ok: false, error: 'This backup is from a newer version of the app' };
+  if (typeof b.checksum === 'string' && b.checksum !== checksum(bodyOf(b))) return { ok: false, error: 'This backup file is damaged (its checksum does not match). Try an older backup.' };
   return { ok: true, backup: b };
 }
 
-// Works out what restoring `backup` would do for the songs in `tracks`. Pure: changes nothing.
-export function applyBackup(backup, tracks) {
-  const uriById = {};
-  for (const t of tracks) if (!(songId(t) in uriById)) uriById[songId(t)] = t.uri;
+// A short description of a parsed backup for confirmation dialogs.
+export function describeBackup(b) {
+  const pls = Array.isArray(b.playlists) ? b.playlists.filter((p) => p && typeof p.name === 'string' && p.name.trim()) : [];
+  const favs = Array.isArray(b.favorites) ? b.favorites.length : 0;
+  const t = b.stats && b.stats.totalMs > 0;
+  return { playlists: pls.length, favorites: favs, stats: !!t, date: b.exportedAt ? new Date(b.exportedAt) : null };
+}
 
-  const favIds = Array.isArray(backup.favorites) ? backup.favorites : [];
-  const favUris = new Set(favIds.map((id) => uriById[id]).filter(Boolean));
+// How many distinct songs a pending-items object still waits for.
+export function pendingCount(p) {
+  if (!p) return 0;
+  const ids = new Set();
+  for (const id of Array.isArray(p.favorites) ? p.favorites : []) ids.add(id);
+  for (const pl of Array.isArray(p.playlists) ? p.playlists : []) for (const id of Array.isArray(pl.songs) ? pl.songs : []) ids.add(id);
+  return ids.size;
+}
+
+// Works out what restoring `backup` would do for the songs in `tracks`. Pure: changes nothing.
+//
+// opts.mode      'replace' (default): playlists/favorites/stats/preferences become what the backup says.
+//                'merge': the backup is added to what is there (playlists with the same name are
+//                         combined, favorites are added, stats keep the larger figures, preferences untouched).
+// opts.parts     { playlists, favorites, stats, prefs } booleans, all true by default.
+// opts.current   { favUris, playlists, stats }: the data as it is now (needed for merge).
+// opts.onlyExistingPlaylists  only fill songs into playlists that already exist (used for pending items,
+//                so a playlist you deleted isn't brought back).
+export function applyBackup(backup, tracks, opts = {}) {
+  const merge = opts.mode === 'merge';
+  const parts = { playlists: true, favorites: true, stats: true, prefs: true, ...(opts.parts || {}) };
+  const cur = opts.current || {};
+  const meta = backup.songs && typeof backup.songs === 'object' ? backup.songs : {};
+
+  const byId = new Map();
+  const byMeta = new Map();
+  for (const t of tracks) {
+    const id = songId(t);
+    if (!byId.has(id)) byId.set(id, t.uri);
+    const mk = metaKey(t);
+    if (mk && !byMeta.has(mk)) byMeta.set(mk, t.uri);
+  }
+  let byTitle = 0;
+  const resolved = new Map();
+  const resolve = (sid) => {
+    if (resolved.has(sid)) return resolved.get(sid);
+    let u = byId.get(sid) || null;
+    if (!u) {
+      const mk = metaKey(meta[sid]);
+      u = (mk && byMeta.get(mk)) || null;
+      if (u) byTitle++;
+    }
+    resolved.set(sid, u);
+    return u;
+  };
 
   const missing = new Set();
-  const usedNames = new Set();
-  const usedIds = new Set();
-  const playlists = [];
-  for (const p of Array.isArray(backup.playlists) ? backup.playlists : []) {
-    if (!p || typeof p.name !== 'string' || !p.name.trim()) continue;
-    let name = p.name.trim().slice(0, 80);
-    for (let n = 2; usedNames.has(name.toLowerCase()); n++) name = `${p.name.trim().slice(0, 70)} (${n})`;
-    usedNames.add(name.toLowerCase());
-    let id = typeof p.id === 'string' && p.id ? p.id : 'pl_' + Date.now() + '_' + playlists.length;
-    while (usedIds.has(id)) id += '_';
-    usedIds.add(id);
-    const uris = [];
-    for (const sid of Array.isArray(p.songs) ? p.songs : []) {
-      const u = uriById[sid];
-      if (!u) { missing.add(sid); continue; }
-      if (!uris.includes(u)) uris.push(u);
-    }
-    playlists.push({ id, name, uris });
-  }
-  for (const sid of favIds) if (!uriById[sid]) missing.add(sid);
+  const favIds = (Array.isArray(backup.favorites) ? backup.favorites : []).filter((x) => typeof x === 'string');
+  const curFav = new Set(cur.favUris || []);
 
+  // favorites
+  let favUris = null, favAdded = 0;
+  const pendFav = [];
+  if (parts.favorites) {
+    const r = new Set();
+    for (const id of favIds) { const u = resolve(id); if (u) r.add(u); else { missing.add(id); pendFav.push(id); } }
+    favUris = merge ? new Set([...curFav, ...r]) : r;
+    for (const u of r) if (!curFav.has(u)) favAdded++;
+  }
+
+  // playlists
+  let playlists = null, plAdded = 0, plSongsAdded = 0;
+  const pendPl = [];
+  if (parts.playlists) {
+    const out = merge ? (cur.playlists || []).map((p) => ({ ...p, uris: [...(p.uris || [])] })) : [];
+    const byName = new Map(out.map((p) => [p.name.toLowerCase(), p]));
+    const usedIds = new Set(out.map((p) => p.id));
+    const usedNames = new Set(byName.keys());
+    let seq = 0;
+    for (const p of Array.isArray(backup.playlists) ? backup.playlists : []) {
+      if (!p || typeof p.name !== 'string' || !p.name.trim()) continue;
+      const base = p.name.trim().slice(0, 80);
+      const existing = merge ? byName.get(base.toLowerCase()) : null;
+      if (!existing && opts.onlyExistingPlaylists) continue;
+      const uris = [];
+      const lost = [];
+      for (const sid of Array.isArray(p.songs) ? p.songs : []) {
+        if (typeof sid !== 'string') continue;
+        const u = resolve(sid);
+        if (!u) { missing.add(sid); lost.push(sid); continue; }
+        if (!uris.includes(u)) uris.push(u);
+      }
+      if (lost.length) pendPl.push({ name: base, songs: lost });
+      if (existing) {
+        for (const u of uris) if (!existing.uris.includes(u)) { existing.uris.push(u); plSongsAdded++; }
+        continue;
+      }
+      let name = base;
+      for (let n = 2; usedNames.has(name.toLowerCase()); n++) name = `${base.slice(0, 70)} (${n})`;
+      usedNames.add(name.toLowerCase());
+      let id = typeof p.id === 'string' && p.id ? p.id : 'pl_' + Date.now() + '_' + (seq++);
+      while (usedIds.has(id)) id += '_';
+      usedIds.add(id);
+      const pl = { id, name, uris };
+      out.push(pl);
+      byName.set(name.toLowerCase(), pl);
+      plAdded++; plSongsAdded += uris.length;
+    }
+    playlists = out;
+  }
+
+  // preferences (replace only: merging someone else's playback settings into yours makes no sense)
   const pr = backup.prefs || {};
   const prefs = {};
-  if (REPEATS.includes(pr.repeat)) prefs.repeat = pr.repeat;
-  if (RATES.includes(pr.rate)) prefs.rate = pr.rate;
-  if (typeof pr.autoSync === 'boolean') prefs.autoSync = pr.autoSync;
-  if (typeof pr.az === 'boolean') prefs.az = pr.az;
+  if (parts.prefs && !merge) {
+    if (REPEATS.includes(pr.repeat)) prefs.repeat = pr.repeat;
+    if (RATES.includes(pr.rate)) prefs.rate = pr.rate;
+    if (typeof pr.autoSync === 'boolean') prefs.autoSync = pr.autoSync;
+    if (typeof pr.az === 'boolean') prefs.az = pr.az;
+  }
+
+  // stats
+  let stats = null;
+  if (parts.stats && backup.stats) {
+    const map = {};
+    for (const id of Object.keys((backup.stats && backup.stats.tracks) || {})) { const u = resolve(id); if (u) map[id] = u; }
+    stats = rekeyStats(backup.stats, map);
+    if (merge) stats = mergeStats(cur.stats || null, stats);
+  }
+
+  // what is still waiting for songs that aren't in the library: playlist entries, favorites, and their titles
+  let pending = null;
+  if (pendFav.length || pendPl.length) {
+    const songs = {};
+    for (const id of pendFav) if (meta[id]) songs[id] = meta[id];
+    for (const pl of pendPl) for (const id of pl.songs) if (meta[id]) songs[id] = meta[id];
+    pending = { app: 'mp3-nano', format: FORMAT, kind: 'pending', createdAt: Date.now(), songs, favorites: [...new Set(pendFav)], playlists: pendPl };
+  }
 
   return {
-    favUris, playlists, prefs,
-    stats: backup.stats ? rekeyStats(backup.stats, uriById) : null,
-    favCount: favUris.size,
-    playlistCount: playlists.length,
+    favUris, playlists, prefs, stats, pending,
+    favCount: favUris ? favUris.size : 0,
+    playlistCount: playlists ? playlists.length : 0,
     missingSongs: missing.size,
+    matchedByTitle: byTitle,
+    added: { favorites: favAdded, playlists: plAdded, playlistSongs: plSongsAdded },
   };
 }

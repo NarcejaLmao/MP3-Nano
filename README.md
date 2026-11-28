@@ -15,17 +15,32 @@ Built with [Expo](https://expo.dev) (React Native) and [react-native-track-playe
 - **Playback controls**: shuffle, repeat (off / all / one), playback speed (0.75x to 2x) and a sleep timer (15, 30 or 60 minutes).
 - **Resume where you left off**: remembers the last song and position, even after the app is closed.
 - **Listening stats**: time listened per day and per song, counted only while audio is actually playing.
-- **Backup and restore**: export playlists, favorites, listening stats and preferences to a file, and restore them later or on a new phone (Settings > Backup).
+- **Backup and restore**: automatic rotating backups (optionally to a folder that survives uninstalling), export to a file, merge or replace restore with a built-in undo, and playlists that fill themselves in as you re-add songs (Settings > Backup).
 - **In-app updates**: checks this repository's GitHub releases and can download and install a newer APK.
 
 ## Backup and restore
 
-Settings > **Backup** has two options:
+Settings > **Backup** has four parts.
 
-- **Export backup** saves a `mp3-nano-backup-<date>.json` file to a folder you choose. It contains your playlists, favorites, listening stats and preferences (repeat mode, speed, sort order, folder auto-add). Your songs are **not** included, and neither are your saved folders, since Android folder permissions can't be carried to another install.
-- **Restore from backup** loads such a file and replaces your current playlists, favorites, stats and preferences.
+**Automatic backups** (on by default). The app keeps a rotating set of snapshots of your playlists, favorites, listening stats and preferences inside its own storage: one is taken shortly after the app starts, whenever you leave the app after something changed (at most every 3 hours), and at least weekly so your stats stay fresh. A blank backup is never written, so good copies are never pushed out by an empty one. Tap **Automatic backups** to back up now or to restore any snapshot.
 
-Songs are matched by file name and size, so on a new phone add your music first (pick the files or folders again), then restore. Anything in the backup that refers to a song you don't have is skipped, and the app tells you how many; restore again after adding them to pick those up.
+Those snapshots live in the app's private storage, so they disappear if you uninstall the app or clear its data. For real protection choose **Also save to a folder…**: the same snapshots are then also written (and read back to check them) to a folder you pick, the latest 10 are kept, and that folder survives uninstalling. If the folder becomes unavailable the app shows a warning on the Automatic backups row.
+
+**Export backup** saves a one-off `mp3-nano-backup-<date>.json` file to a folder you choose.
+
+**Restore from backup** loads such a file, or any automatic snapshot, and asks how:
+
+- **Merge** adds the backup to what you have: playlists with the same name are combined, favorites are added, and for listening stats the larger figure per day and per song wins, so restoring your own backup never double counts. Preferences are left alone.
+- **Replace** swaps your playlists, favorites, stats and preferences for the backup.
+
+Safety features:
+
+- **Undo**: before any restore the app saves a copy of your current data. It appears as a **Before restore** entry in Automatic backups (the last 3 are kept).
+- **Checksum**: backups carry a checksum, so a damaged or truncated file is rejected instead of silently restoring garbage. Older backups without one are still accepted.
+- **Smarter matching**: songs are matched by file name and size first, then by title and artist, so a renamed, re-tagged or re-encoded file still lines up. The app tells you how many were matched this way.
+- **Songs not added yet**: entries for songs you don't have are kept (for up to 60 days) and filled into your playlists and favorites automatically as soon as you add those songs, so you can restore first and add your music afterwards. Only playlists that still exist are filled in, so one you deleted doesn't come back. They show as **Songs waiting from backup** and can be forgotten there.
+
+Backups contain playlists, favorites, listening stats and preferences (repeat mode, speed, sort order, folder auto-add). Your songs are **not** included, and neither are your saved folders (their names are recorded for reference only), since Android folder permissions can't be carried to another install. On a new phone: add your music, then restore.
 
 Android doesn't let apps save into the top-level Downloads folder, so choose another folder such as Documents.
 
@@ -91,7 +106,8 @@ The repository is set in one place, `REPO` in [`updater.js`](updater.js). If you
 | `resume.js` | Saves and restores the last song and position |
 | `stats.js` | Listening statistics |
 | `dedupe.js` | Duplicate detection for imports, and cleanup of the saved library |
-| `backup.js` | Builds, validates and applies backup files |
+| `backup.js` | Builds, validates (checksum), matches and applies backup files; merge/replace and pending items |
+| `autobackup.js` | Automatic snapshots inside the app and in a chosen folder, plus the pre-restore safety copy |
 | `updater.js` | GitHub release check, APK download and install |
 | `app.json` | Expo config (name, package ID, permissions, icons) |
 | `.github/workflows/` | APK build workflows |
