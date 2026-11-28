@@ -68,7 +68,11 @@ const flush = (now = Date.now()) => {
   if (d > MAX_GAP) d = MAX_GAP;
   const day = dayKey(new Date(now));
   data.totalMs += d;
-  data.days[day] = (data.days[day] || 0) + d;
+  // A tick that straddles midnight is split, so listening just before 00:00 isn't credited to the new day.
+  const dayStart = new Date(now).setHours(0, 0, 0, 0);
+  const before = Math.min(d, Math.max(0, dayStart - (now - d)));
+  if (before > 0) { const pk = dayKey(new Date(now - d)); data.days[pk] = (data.days[pk] || 0) + before; }
+  if (d - before > 0) data.days[day] = (data.days[day] || 0) + (d - before);
   if (cur) {
     const t = data.tracks[cur.id] || (data.tracks[cur.id] = { name: cur.name, artist: cur.artist, album: cur.album, ms: 0, plays: 0 });
     t.name = cur.name; t.artist = cur.artist; t.album = cur.album;
