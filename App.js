@@ -1,0 +1,1360 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { View, Text, TouchableOpacity, FlatList, StyleSheet, SafeAreaView, Platform, Animated, Easing, PanResponder, Alert, TextInput, ScrollView, Image, Modal, Pressable, Vibration, Linking, AppState, Switch, useWindowDimensions, PermissionsAndroid, StatusBar as RNStatusBar } from 'react-native';
+import * as FileSystem from 'expo-file-system';
+import { StatusBar } from 'expo-status-bar';
+import { useFonts } from 'expo-font';
+import { saveResume, readResume, suspendResume } from './resume';
+import { checkForUpdate, downloadAndInstall, CURRENT, RELEASES_URL, REPO } from './updater';
+import { BlurView } from 'expo-blur';
+import { LinearGradient } from 'expo-linear-gradient';
+import TrackPlayer, { Capability, AppKilledPlaybackBehavior, RepeatMode, State, Event, useActiveTrack, usePlaybackState, useProgress, useTrackPlayerEvents } from 'react-native-track-player';
+import * as DocumentPicker from 'expo-document-picker';
+import { load as loadStats, summarize, resetStats, fmtDur } from './stats';
+
+const PAL = [['#ff6a88', '#ff99ac'], ['#5ee7df', '#b490ca'], ['#f6d365', '#fda085'], ['#667eea', '#764ba2'], ['#43e97b', '#38f9d7'], ['#fa709a', '#fee140']];
+const pal = (name = '') => PAL[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % PAL.length];
+const fmt = (ms) => { const s = Math.floor((ms || 0) / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+
+/* ---------- glass surface ---------- */
+const USE_BLUR = true; // real blur is optional; the background is already soft
+const Glass = ({ style, children, intensity = 45, round }) => (
+  <View style={[g.glass, round && { borderRadius: 999 }, style]}>
+    {USE_BLUR && <BlurView intensity={intensity} tint="dark" experimentalBlurMethod="dimezisBlurView" style={StyleSheet.absoluteFill} />}
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: USE_BLUR ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.12)' }]} />
+    <LinearGradient pointerEvents="none" colors={['rgba(255,255,255,0.28)', 'rgba(255,255,255,0)']} style={[StyleSheet.absoluteFill, { height: '55%' }]} />
+    {children}
+  </View>
+);
+
+
+/* ---------- sleek motion helpers ---------- */
+const APressable = Animated.createAnimatedComponent(Pressable);
+// drop-in TouchableOpacity replacement: springy press-down scale + soft dim
+const Tap = ({ style, children, scaleTo = 0.93, activeOpacity, nudge = 0, rotate = 0, haptic = false, ...rest }) => {
+  const v = useRef(new Animated.Value(0)).current;
+  const n = useRef(new Animated.Value(0)).current;
+  const r = useRef(new Animated.Value(0)).current;
+  const to = (x) => Animated.spring(v, { toValue: x, useNativeDriver: true, speed: 40, bounciness: x ? 0 : 10 }).start();
+  const fire = (e) => {
+    if (haptic) Vibration.vibrate(8);
+    if (nudge) { n.setValue(0); Animated.sequence([Animated.timing(n, { toValue: 1, duration: 90, useNativeDriver: true }), Animated.spring(n, { toValue: 0, friction: 3, tension: 160, useNativeDriver: true })]).start(); }
+    if (rotate) { r.setValue(0); Animated.timing(r, { toValue: 1, duration: 480, easing: Easing.out(Easing.back(1.5)), useNativeDriver: true }).start(); }
+    rest.onPress && rest.onPress(e);
+  };
+  const tf = [{ scale: v.interpolate({ inputRange: [0, 1], outputRange: [1, scaleTo] }) }];
+  if (nudge) tf.push({ translateX: n.interpolate({ inputRange: [0, 1], outputRange: [0, nudge] }) });
+  if (rotate) tf.push({ rotate: r.interpolate({ inputRange: [0, 1], outputRange: ['0deg', rotate + 'deg'] }) });
+  return (
+    <APressable {...rest} onPress={fire} onPressIn={(e) => { to(1); rest.onPressIn && rest.onPressIn(e); }} onPressOut={(e) => { to(0); rest.onPressOut && rest.onPressOut(e); }}
+      style={[style, { opacity: v.interpolate({ inputRange: [0, 1], outputRange: [1, 0.78] }), transform: tf }]}>
+      {children}
+    </APressable>
+  );
+};
+// text/blocks that slide + fade in whenever `k` changes (track titles, status line)
+const Swap = ({ k, style, children }) => {
+  const v = useRef(new Animated.Value(1)).current;
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    v.setValue(0);
+    Animated.timing(v, { toValue: 1, duration: 420, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+  }, [k]);
+  return <Animated.View style={[style, { opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }] }]}>{children}</Animated.View>;
+};
+// springy pop whenever `k` changes (hearts, play/pause icon)
+const Pop = ({ k, from = 0.55, style, children }) => {
+  const v = useRef(new Animated.Value(1)).current;
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    v.setValue(from);
+    Animated.spring(v, { toValue: 1, friction: 4, tension: 150, useNativeDriver: true }).start();
+  }, [k]);
+  return <Animated.View style={[style, { transform: [{ scale: v }] }]}>{children}</Animated.View>;
+};
+// list rows glide + fade in, staggered (only the first screenful so scrolling stays calm)
+const Enter = ({ i = 0, children }) => {
+  const early = i < 12;
+  const v = useRef(new Animated.Value(early ? 0 : 1)).current;
+  useEffect(() => {
+    if (early) Animated.timing(v, { toValue: 1, duration: 480, delay: i * 55, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+  }, []);
+  return <Animated.View style={{ opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [22, 0] }) }, { scale: v.interpolate({ inputRange: [0, 1], outputRange: [0.97, 1] }) }] }}>{children}</Animated.View>;
+};
+// soft expanding ring behind the play button while music plays
+const PulseRing = ({ active, color }) => {
+  const burst = useRef(new Animated.Value(0)).current;
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    burst.setValue(0);
+    Animated.timing(burst, { toValue: 1, duration: 650, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+  }, [active]);
+  return <Animated.View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: 999, borderColor: color, borderWidth: 4,
+    opacity: burst.interpolate({ inputRange: [0, 1], outputRange: [0.8, 0] }), transform: [{ scale: burst.interpolate({ inputRange: [0, 1], outputRange: [1, 2.2] }) }] }} />;
+};
+// one-shot ring on play/pause taps only (no continuous looping)
+// title letters rise in one after another
+const AnimTitle = ({ text, style }) => {
+  const letters = [...text];
+  const vals = useRef(letters.map(() => new Animated.Value(0))).current;
+  useEffect(() => {
+    Animated.stagger(55, vals.map((v) => Animated.spring(v, { toValue: 1, friction: 7, tension: 90, useNativeDriver: true }))).start();
+  }, []);
+  return (
+    <View style={{ flexDirection: 'row' }}>
+      {letters.map((ch, n) => ch === ' '
+        ? <View key={n} style={{ width: (style.fontSize || 34) * 0.28 }} />
+        : <Animated.Text key={n} style={[style, { opacity: vals[n], transform: [{ translateY: vals[n].interpolate({ inputRange: [0, 1], outputRange: [18, 0] }) }, { scale: vals[n].interpolate({ inputRange: [0, 1], outputRange: [0.7, 1] }) }] }]}>{ch}</Animated.Text>)}
+    </View>
+  );
+};
+
+/* ---------- icons drawn with views ---------- */
+const Tri = ({ dir, s, c }) => (
+  <View style={{ width: 0, height: 0, borderTopWidth: s * 0.62, borderBottomWidth: s * 0.62, borderTopColor: 'transparent', borderBottomColor: 'transparent',
+    ...(dir === 'r' ? { borderLeftWidth: s, borderLeftColor: c } : { borderRightWidth: s, borderRightColor: c }) }} />
+);
+const PlayIcon = ({ c, s = 22 }) => <View style={{ marginLeft: s * 0.2 }}><Tri dir="r" s={s} c={c} /></View>;
+const PauseIcon = ({ c, s = 22 }) => (
+  <View style={{ flexDirection: 'row' }}>
+    <View style={{ width: s * 0.3, height: s * 1.2, borderRadius: 3, backgroundColor: c, marginRight: s * 0.28 }} />
+    <View style={{ width: s * 0.3, height: s * 1.2, borderRadius: 3, backgroundColor: c }} />
+  </View>
+);
+const SkipIcon = ({ dir, c, s = 15 }) => (
+  <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+    {dir === 'l' && <View style={{ width: 3, height: s * 1.24, borderRadius: 2, backgroundColor: c, marginRight: 2 }} />}
+    <Tri dir={dir} s={s} c={c} />
+    {dir === 'r' && <View style={{ width: 3, height: s * 1.24, borderRadius: 2, backgroundColor: c, marginLeft: 2 }} />}
+  </View>
+);
+const PlusIcon = () => (
+  <View style={{ width: 16, height: 16, alignItems: 'center', justifyContent: 'center' }}>
+    <View style={{ position: 'absolute', width: 16, height: 2.5, borderRadius: 2, backgroundColor: '#fff' }} />
+    <View style={{ position: 'absolute', width: 2.5, height: 16, borderRadius: 2, backgroundColor: '#fff' }} />
+  </View>
+);
+
+/* ---------- ID3 tags: title, artist, album, cover ---------- */
+const B64 = FileSystem.EncodingType.Base64;
+const num = (b, o, n) => { let v = 0; for (let i = 0; i < n; i++) v = v * 256 + b.charCodeAt(o + i); return v; };
+const synch = (b, o) => ((b.charCodeAt(o) & 127) << 21) | ((b.charCodeAt(o + 1) & 127) << 14) | ((b.charCodeAt(o + 2) & 127) << 7) | (b.charCodeAt(o + 3) & 127);
+const u16 = (str, be) => {
+  let i = 0, out = '';
+  if (str.charCodeAt(0) === 0xff && str.charCodeAt(1) === 0xfe) { be = false; i = 2; } else if (str.charCodeAt(0) === 0xfe && str.charCodeAt(1) === 0xff) { be = true; i = 2; }
+  for (; i + 1 < str.length; i += 2) { const a = str.charCodeAt(i), c = str.charCodeAt(i + 1); out += String.fromCharCode(be ? a * 256 + c : c * 256 + a); }
+  return out;
+};
+const txt = (str, enc) => {
+  let v = str;
+  if (enc === 1) v = u16(str, false); else if (enc === 2) v = u16(str, true);
+  else if (enc === 3) { try { v = decodeURIComponent(escape(str)); } catch (e) {} }
+  return v.replace(/\0+$/, '').replace(/\0+/g, ', ').trim();
+};
+const readMeta = async (uri, id) => {
+  const out = {};
+  try {
+    if (typeof atob !== 'function') return out;
+    const b = atob(await FileSystem.readAsStringAsync(uri, { encoding: B64, position: 0, length: 3145728 }));
+    if (b.slice(0, 3) !== 'ID3') return out;
+    const ver = b.charCodeAt(3);
+    const end = Math.min(synch(b, 6) + 10, b.length);
+    let p = 10;
+    if (b.charCodeAt(5) & 0x40) p += ver === 4 ? synch(b, 10) : num(b, 10, 4) + 4;
+    while (p + 10 <= end) {
+      const fid = b.substr(p, 4);
+      if (!/^[A-Z0-9]{4}$/.test(fid)) break;
+      const size = ver === 4 ? synch(b, p + 4) : num(b, p + 4, 4);
+      const st0 = p + 10;
+      if (size <= 0 || st0 + size > b.length) break;
+      const f = b.substr(st0, size);
+      if (fid === 'TIT2') out.title = txt(f.slice(1), f.charCodeAt(0));
+      else if (fid === 'TPE1') out.artist = txt(f.slice(1), f.charCodeAt(0));
+      else if (fid === 'TALB') out.album = txt(f.slice(1), f.charCodeAt(0));
+      else if (fid === 'APIC' && !out.cover) {
+        const enc = f.charCodeAt(0);
+        const i = f.indexOf('\0', 1);
+        const mime = f.slice(1, i);
+        let k = i + 2;
+        if (enc === 1 || enc === 2) { while (k + 1 < f.length && !(f.charCodeAt(k) === 0 && f.charCodeAt(k + 1) === 0)) k += 2; k += 2; }
+        else { k = f.indexOf('\0', k) + 1; }
+        const img = f.slice(k);
+        if (img.length > 200) {
+          const cu = `${DIR}${id}.${/png/i.test(mime) ? 'png' : 'jpg'}`;
+          await FileSystem.writeAsStringAsync(cu, btoa(img), { encoding: B64 });
+          out.cover = cu;
+        }
+      }
+      p = st0 + size;
+    }
+  } catch (e) {}
+  return out;
+};
+
+/* ---------- living background ---------- */
+const Glow = ({ color, size, style }) => (
+  <View pointerEvents="none" style={[{ position: 'absolute', width: size, height: size, alignItems: 'center', justifyContent: 'center' }, style]}>
+    {[1, 0.86, 0.72, 0.58, 0.45, 0.33, 0.22, 0.12].map((f) => (
+      <View key={f} style={{ position: 'absolute', width: size * f, height: size * f, borderRadius: size, backgroundColor: color, opacity: 0.1 }} />
+    ))}
+  </View>
+);
+const Drift = ({ dx, dy, ms, paused, children }) => {
+  const v = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (paused) return; // frozen in place (keeps its position) while the stats sheet's blur is on screen
+    const e = Easing.inOut(Easing.sin);
+    const loop = Animated.loop(Animated.sequence([
+      Animated.timing(v, { toValue: 1, duration: ms, easing: e, useNativeDriver: true }),
+      Animated.timing(v, { toValue: 0, duration: ms, easing: e, useNativeDriver: true }),
+    ]));
+    loop.start();
+    return () => loop.stop();
+  }, [paused]);
+  return (
+    <Animated.View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ translateX: v.interpolate({ inputRange: [0, 1], outputRange: [0, dx] }) }, { translateY: v.interpolate({ inputRange: [0, 1], outputRange: [0, dy] }) }] }]}>{children}</Animated.View>
+    </Animated.View>
+  );
+};
+const BgLayer = ({ colors, op, paused }) => (
+  <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: op }]}>
+    <Drift paused={paused} dx={70} dy={60} ms={9000}><Glow color={colors[0]} size={460} style={{ top: -150, left: -150 }} /></Drift>
+    <Drift paused={paused} dx={-60} dy={80} ms={11500}><Glow color={colors[1]} size={500} style={{ top: 230, right: -230 }} /></Drift>
+    <Drift paused={paused} dx={80} dy={-50} ms={13500}><Glow color={colors[0]} size={420} style={{ bottom: -150, left: -110 }} /></Drift>
+  </Animated.View>
+);
+const Eq = () => {
+  const vals = useRef([0, 1, 2].map(() => new Animated.Value(0.35))).current;
+  useEffect(() => {
+    vals.forEach((v, i) => Animated.loop(Animated.sequence([
+      Animated.timing(v, { toValue: 1, duration: 380 + i * 130, useNativeDriver: true }),
+      Animated.timing(v, { toValue: 0.3, duration: 380 + i * 130, useNativeDriver: true }),
+    ])).start());
+    return () => vals.forEach((v) => v.stopAnimation());
+  }, []);
+  return <View style={s.eq}>{vals.map((v, i) => <Animated.View key={i} style={[s.eqBar, { transform: [{ translateY: v.interpolate({ inputRange: [0.3, 1], outputRange: [5.6, 0] }) }, { scaleY: v }] }]} />)}</View>;
+};
+
+const DIR = FileSystem.documentDirectory + 'music/';
+const STORE = FileSystem.documentDirectory + 'library.json';
+const RATES = [0.75, 1, 1.25, 1.5, 2];
+const SLEEPS = [0, 15, 30, 60];
+/* ---------- persistent now-playing bar (Spotify style) ---------- */
+const MiniPlayer = ({ cur, playing, frac, accent, onToggle, onPrev, onNext, onOpen }) => {
+  const v = useRef(new Animated.Value(cur ? 1 : 0)).current;
+  useEffect(() => { Animated.spring(v, { toValue: cur ? 1 : 0, friction: 8, tension: 70, useNativeDriver: true }).start(); }, [!!cur]);
+  if (!cur) return null;
+  const pct = `${Math.max(0, Math.min(1, frac || 0)) * 100}%`;
+  return (
+    <Animated.View style={{ marginTop: 8, opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [90, 0] }) }] }}>
+      <Glass intensity={60} style={{ borderRadius: 24 }}>
+        <Tap onPress={onOpen} scaleTo={0.985} style={{ flexDirection: 'row', alignItems: 'center', padding: 8, paddingRight: 8 }}>
+          {cur.cover
+            ? <Image source={{ uri: cur.cover }} style={{ width: 46, height: 46, borderRadius: 13 }} />
+            : <LinearGradient colors={pal(cur.name)} style={{ width: 46, height: 46, borderRadius: 13, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: '#fff', fontSize: 18 }}>♪</Text></LinearGradient>}
+          <Swap k={cur.name} style={{ flex: 1, marginHorizontal: 12 }}>
+            <Text numberOfLines={1} style={{ color: '#fff', fontSize: 15, fontWeight: '700' }}>{cur.name}</Text>
+            <Text numberOfLines={1} style={{ color: 'rgba(255,255,255,0.6)', fontSize: 12, marginTop: 2 }}>{cur.artist || 'Unknown artist'}</Text>
+          </Swap>
+          <Tap onPress={onPrev} haptic nudge={-6} scaleTo={0.85} hitSlop={6} style={{ width: 38, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+            <SkipIcon dir="l" c="#fff" s={11} />
+          </Tap>
+          <Tap onPress={onToggle} haptic scaleTo={0.88} style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', marginHorizontal: 2 }}>
+            <Pop k={playing} from={0.5}>{playing ? <PauseIcon c="#1b1740" s={13} /> : <PlayIcon c="#1b1740" s={13} />}</Pop>
+          </Tap>
+          <Tap onPress={onNext} haptic nudge={6} scaleTo={0.85} hitSlop={6} style={{ width: 38, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+            <SkipIcon dir="r" c="#fff" s={11} />
+          </Tap>
+        </Tap>
+        <View style={{ height: 3, marginHorizontal: 16, marginBottom: 8, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.16)', overflow: 'hidden' }}>
+          <View style={{ height: 3, width: pct, borderRadius: 2, backgroundColor: accent }} />
+        </View>
+      </Glass>
+    </Animated.View>
+  );
+};
+
+/* ---------- in-app update popup ---------- */
+const UpdateModal = ({ upd, accent, onClose }) => {
+  const [phase, setPhase] = useState('idle'); // idle | downloading | done | error
+  const [pr, setPr] = useState(0);
+  const [err, setErr] = useState('');
+  useEffect(() => { setPhase('idle'); setPr(0); setErr(''); }, [upd && upd.version]);
+  if (!upd) return null;
+  const busy = phase === 'downloading';
+  const go = async () => {
+    setPhase('downloading'); setErr(''); setPr(0);
+    try { await downloadAndInstall(upd, (p) => setPr(Math.round(p * 100) / 100)); setPhase('done'); }
+    catch (e) { setErr(String((e && e.message) || e)); setPhase('error'); }
+  };
+  const notes = String(upd.notes || '').replace(/\r/g, '').replace(/[#*`>_]/g, '').trim().slice(0, 700);
+  const mb = upd.size ? ` · ${(upd.size / 1048576).toFixed(1)} MB` : '';
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={busy ? () => {} : onClose}>
+      <View style={s.updBack}>
+        <Glass intensity={80} style={{ borderRadius: 28, width: '100%', maxWidth: 380, padding: 22 }}>
+          <Text style={s.updKick}>UPDATE AVAILABLE</Text>
+          <Text style={s.updTitle}>MP3 Nano {upd.version}</Text>
+          <Text style={[s.updVer, { color: accent }]}>{`v${CURRENT}  →  ${upd.version}${mb}`}</Text>
+          {!!notes && <ScrollView style={{ maxHeight: 130, marginTop: 14 }} nestedScrollEnabled><Text style={s.updNotes}>{notes}</Text></ScrollView>}
+          {phase !== 'idle' && (
+            <View style={{ marginTop: 18 }}>
+              <View style={s.updTrack}><View style={[s.updFill, { width: `${Math.round(pr * 100)}%`, backgroundColor: accent }]} /></View>
+              <Text style={s.updStatus}>
+                {phase === 'downloading' ? `Downloading…  ${Math.round(pr * 100)}%` : phase === 'done' ? 'Installer opened — tap Install to finish.' : `Couldn’t update: ${err}`}
+              </Text>
+            </View>
+          )}
+          <View style={{ flexDirection: 'row', marginTop: 20 }}>
+            <Tap disabled={busy} onPress={onClose} style={[s.updBtn, s.updGhost, busy && { opacity: 0.4 }]}><Text style={s.updGhostT}>{phase === 'done' ? 'Close' : 'Later'}</Text></Tap>
+            {phase === 'error' && <Tap onPress={() => Linking.openURL(upd.page || RELEASES_URL).catch(() => {})} style={[s.updBtn, s.updGhost, { marginLeft: 10 }]}><Text style={s.updGhostT}>Browser</Text></Tap>}
+            {phase !== 'done' && <Tap disabled={busy} haptic onPress={go} style={[s.updBtn, { backgroundColor: '#fff', marginLeft: 10 }, busy && { opacity: 0.5 }]}><Text style={s.updGoT}>{phase === 'error' ? 'Retry' : busy ? 'Downloading' : 'Download'}</Text></Tap>}
+          </View>
+        </Glass>
+      </View>
+    </Modal>
+  );
+};
+
+const Pill = ({ on, label, onPress }) => {
+  const v = useRef(new Animated.Value(on ? 1 : 0)).current;
+  useEffect(() => { Animated.timing(v, { toValue: on ? 1 : 0, duration: 260, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start(); }, [on]);
+  return (
+    <Tap onPress={onPress} style={[s.pill, { overflow: 'hidden' }]}>
+      <Animated.View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#fff', opacity: v, transform: [{ scaleX: v.interpolate({ inputRange: [0, 1], outputRange: [0.2, 1] }) }] }} />
+      <Text style={[s.pillT, on && s.pillTOn]}>{label}</Text>
+    </Tap>
+  );
+};
+
+const SRow = ({ label, value, onPress, right, danger }) => (
+  <Tap disabled={!onPress} onPress={onPress} activeOpacity={0.6} style={s.setRow}>
+    <Text style={[s.setL, danger && { color: '#ff6b6b' }]}>{label}</Text>
+    {right || (value != null ? <Text style={s.setV}>{value}</Text> : null)}
+  </Tap>
+);
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const fmtDate = (ts) => { const d = new Date(ts); return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`; };
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+const BarsIcon = () => (
+  <View style={{ flexDirection: 'row', alignItems: 'flex-end', height: 18 }}>
+    {[9, 17, 12].map((h, i) => <View key={i} style={{ width: 4, height: h, borderRadius: 2, backgroundColor: '#fff', marginHorizontal: 1.5 }} />)}
+  </View>
+);
+
+const Tile = ({ v, l }) => (
+  <View style={s.tile}><Text style={s.tileV} numberOfLines={1}>{v}</Text><Text style={s.tileL}>{l}</Text></View>
+);
+
+const RankRow = ({ n, title, sub, right }) => (
+  <View style={s.rank}>
+    <Text style={s.rankN}>{n}</Text>
+    <View style={{ flex: 1 }}>
+      <Text style={s.rankT} numberOfLines={1}>{title}</Text>
+      {!!sub && <Text style={s.rankSub} numberOfLines={1}>{sub}</Text>}
+    </View>
+    <Text style={s.rankR}>{right}</Text>
+  </View>
+);
+
+// Memoised so the player's twice-a-second re-renders don't touch it; numbers refresh every few seconds.
+const StatsSheet = React.memo(({ visible, onClose, accent, libCount }) => {
+  const [S, setS] = useState(null);
+  const [full, setFull] = useState(null); // 'songs' | 'artists' | null
+  const sc = useRef(null);
+  const openFull = (k) => { setFull(k); sc.current && sc.current.scrollTo({ y: 0, animated: false }); };
+  const winH = useWindowDimensions().height;
+  useEffect(() => {
+    if (!visible) { setS(null); setFull(null); return; }
+    let on = true;
+    const refresh = () => on && setS((prev) => { const n = summarize(); return prev && prev.totalMs === n.totalMs && prev.plays === n.plays && prev.today === n.today ? prev : n; });
+    loadStats().then(refresh);
+    const id = setInterval(refresh, 3000);
+    return () => { on = false; clearInterval(id); };
+  }, [visible]);
+  if (!visible) return null;
+  const max = S ? Math.max(1, ...S.last7.map((d) => d.ms)) : 1;
+  const reset = () => Alert.alert('Reset listening stats?', 'This clears your total listening time, play counts and charts. Your songs are not touched.', [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Reset', style: 'destructive', onPress: () => resetStats() },
+  ]);
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+      <View style={s.sheetBack}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        <View style={s.sheet}>
+          <Glass intensity={70} style={{ borderTopLeftRadius: 26, borderTopRightRadius: 26, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, overflow: 'hidden' }}>
+            <View style={s.sheetHead}>
+              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                {full ? <Tap onPress={() => openFull(null)} hitSlop={10} style={{ marginRight: 12 }}><Text style={[s.back, { fontSize: 30, lineHeight: 32 }]}>‹</Text></Tap> : null}
+                <Text style={s.sheetT}>{full === 'songs' ? 'All songs' : full === 'artists' ? 'All artists' : 'Listening stats'}</Text>
+              </View>
+              <Tap onPress={onClose} hitSlop={10}><Text style={s.back}>Done</Text></Tap>
+            </View>
+            <ScrollView ref={sc} style={{ maxHeight: Math.min(560, winH * 0.75) }} nestedScrollEnabled bounces overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: 28 }}>
+              {!S ? <Text style={s.stEmpty}>Loading…</Text> : full ? <View>
+                <Text style={s.stKick}>{full === 'songs' ? `${S.allSongs.length} SONGS  ·  MOST LISTENED FIRST` : `${S.allArtists.length} ARTISTS  ·  MOST LISTENED FIRST`}</Text>
+                {full === 'songs'
+                  ? S.allSongs.map((t, i) => <RankRow key={t.id} n={i + 1} title={t.name} sub={t.artist || 'Unknown artist'} right={`${fmtDur(t.ms)}  ·  ${t.plays}×`} />)
+                  : S.allArtists.map((a, i) => <RankRow key={a.name} n={i + 1} title={a.name} sub={plural(a.songs, 'song')} right={`${fmtDur(a.ms)}  ·  ${a.plays}×`} />)}
+              </View> : <View>
+              <Text style={s.stKick}>TOTAL LISTENING TIME</Text>
+              <Text style={[s.stBig, { color: accent }]}>{fmtDur(S.totalMs)}</Text>
+              <Text style={s.stSince}>
+                {S.totalMs >= 86400000 ? `${(S.totalMs / 86400000).toFixed(1)} days  ·  ` : ''}{plural(S.plays, 'play')}  ·  since {fmtDate(S.since)}
+              </Text>
+
+              {S.totalMs === 0 ? (
+                <Text style={s.stEmpty}>Play some music and your stats will show up here.</Text>
+              ) : (
+                <View>
+                  <View style={s.tiles}>
+                    <Tile v={fmtDur(S.today)} l="Today" />
+                    <Tile v={fmtDur(S.week)} l="Last 7 days" />
+                    <Tile v={fmtDur(S.month)} l="Last 30 days" />
+                    <Tile v={fmtDur(S.avgDay)} l="Daily average" />
+                    <Tile v={plural(S.streak, 'day')} l="Listening streak" />
+                    <Tile v={fmtDur(S.bestDay)} l="Best day" />
+                    <Tile v={`${S.uniqueSongs}${libCount ? ` / ${libCount}` : ''}`} l="Songs played" />
+                    <Tile v={S.plays ? fmtDur(S.totalMs / S.plays) : '–'} l="Avg per play" />
+                  </View>
+
+                  <Text style={s.stSec}>LAST 7 DAYS</Text>
+                  <View style={s.chart}>
+                    {S.last7.map((d, i) => (
+                      <View key={i} style={s.chartCol}>
+                        <View style={s.chartBarWrap}>
+                          <View style={[s.chartBar, { height: Math.max(4, (d.ms / max) * 70), backgroundColor: d.today ? accent : 'rgba(255,255,255,0.35)' }]} />
+                        </View>
+                        <Text style={[s.chartL, d.today && { color: '#fff', fontWeight: '800' }]}>{d.label}</Text>
+                        <Text style={s.chartV}>{d.ms ? (d.ms >= 3600000 ? (d.ms / 3600000).toFixed(1) + 'h' : Math.round(d.ms / 60000) + 'm') : ''}</Text>
+                      </View>
+                    ))}
+                  </View>
+
+                  {S.topSongs.length > 0 && <View style={s.stSecRow}><Text style={[s.stSec, { marginTop: 0, marginBottom: 0 }]}>TOP SONGS</Text><Tap onPress={() => openFull('songs')} hitSlop={8}><Text style={[s.stAll, { color: accent }]}>View all ›</Text></Tap></View>}
+                  {S.topSongs.map((t, i) => (
+                    <RankRow key={t.id} n={i + 1} title={t.name} sub={t.artist || 'Unknown artist'} right={`${fmtDur(t.ms)}  ·  ${t.plays}×`} />
+                  ))}
+
+                  {S.topArtists.length > 0 && <View style={s.stSecRow}><Text style={[s.stSec, { marginTop: 0, marginBottom: 0 }]}>TOP ARTISTS</Text><Tap onPress={() => openFull('artists')} hitSlop={8}><Text style={[s.stAll, { color: accent }]}>View all ›</Text></Tap></View>}
+                  {S.topArtists.map((a, i) => (
+                    <RankRow key={a.name} n={i + 1} title={a.name} sub={plural(a.songs, 'song')} right={`${fmtDur(a.ms)}  ·  ${a.plays}×`} />
+                  ))}
+
+                  <Tap onPress={reset} style={{ marginTop: 22 }}><Text style={[s.setL, { color: '#ff6b6b' }]}>Reset listening stats</Text></Tap>
+                </View>
+              )}
+              </View>}
+            </ScrollView>
+          </Glass>
+        </View>
+      </View>
+    </Modal>
+  );
+});
+
+// Bottom sheet of actions. Each action closes the sheet first, then runs (so any follow-up modal opens cleanly).
+const ActionSheet = ({ data, onClose }) => !data ? null : (
+  <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Pressable style={s.sheetBack} onPress={onClose}>
+      <Pressable style={s.sheet} onPress={() => {}}>
+        <Glass intensity={70} style={{ borderTopLeftRadius: 26, borderTopRightRadius: 26, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, overflow: 'hidden' }}>
+          <View style={[s.sheetHead, { paddingBottom: 10 }]}>
+            <View style={{ flex: 1, paddingRight: 12 }}>
+              <Text style={s.sheetT} numberOfLines={1}>{data.title}</Text>
+              {!!data.sub && <Text style={s.rowSub} numberOfLines={1}>{data.sub}</Text>}
+            </View>
+          </View>
+          <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ paddingBottom: 24 }}>
+            {data.items.map((it) => (
+              <SRow key={it.label} label={it.label} value={it.value} danger={it.danger} onPress={() => { onClose(); setTimeout(it.onPress, 250); }} />
+            ))}
+          </ScrollView>
+        </Glass>
+      </Pressable>
+    </Pressable>
+  </Modal>
+);
+
+const REPEAT = { off: RepeatMode.Off, all: RepeatMode.Queue, one: RepeatMode.Track };
+const toRn = (x) => ({ id: x.uri, url: x.uri, title: x.name, artist: x.artist || 'Unknown artist', album: x.album, artwork: x.cover });
+const shuffleArr = (a) => { const r = [...a]; for (let i = r.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [r[i], r[j]] = [r[j], r[i]]; } return r; };
+const setupPlayer = async () => {
+  try { await TrackPlayer.setupPlayer({ autoHandleInterruptions: true }); } catch (e) { /* already initialised */ }
+  await TrackPlayer.updateOptions({
+    android: { appKilledPlaybackBehavior: AppKilledPlaybackBehavior.StopPlaybackAndRemoveNotification },
+    capabilities: [Capability.Play, Capability.Pause, Capability.SkipToNext, Capability.SkipToPrevious, Capability.SeekTo],
+    compactCapabilities: [Capability.SkipToPrevious, Capability.Play, Capability.Pause, Capability.SkipToNext],
+    progressUpdateEventInterval: 1,
+  });
+};
+
+function Player() {
+  const [tracks, setTracks] = useState([]);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeat, setRepeat] = useState('off');
+  const [rate, setRate] = useState(1);
+  const [sleep, setSleep] = useState(0);
+  const [query, setQuery] = useState('');
+  const [msg, setMsg] = useState('');
+  const [ready, setReady] = useState(false);
+  const [drag, setDrag] = useState(null);
+  const [tab, setTab] = useState('all');
+  const [az, setAz] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const [group, setGroup] = useState(null);
+  const [settings, setSettings] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const closeStats = useCallback(() => setStatsOpen(false), []);
+  const [autoSync, setAutoSync] = useState(true);
+  const [folders, setFolders] = useState([]);
+  const [removed, setRemoved] = useState([]);
+  const [playlists, setPlaylists] = useState([]); // [{ id, name, uris: [track uri, ...] }]
+  const [sheet, setSheet] = useState(null);       // long-press action sheet (song or playlist)
+  const [picker, setPicker] = useState(null);     // "add to playlist" picker: { uri }
+  const [nameDlg, setNameDlg] = useState(null);   // create / rename playlist dialog
+  const [nameText, setNameText] = useState('');
+  const active = useActiveTrack();
+  const ps = usePlaybackState();
+  const prog = useProgress(statsOpen ? 3000 : 500); // the player UI behind the stats sheet doesn't need fast updates
+  const playing = ps.state === State.Playing;
+  const pos = prog.position * 1000;
+  const dur = prog.duration * 1000;
+  const index = active ? tracks.findIndex((x) => x.uri === active.id) : -1;
+  const st = useRef({});
+  st.current = { autoSync, az, folders, removed, playlists, tracks, index, shuffle, repeat, rate, dur, pos, playing, active };
+  const bar = useRef({ w: 1, x0: 0 });
+  const scale = useRef(new Animated.Value(0.88)).current;
+  const knobS = useRef(new Animated.Value(1)).current;
+  const listRef = useRef(null);
+  const [upd, setUpd] = useState(null);
+  const [updMsg, setUpdMsg] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => { checkForUpdate().then((u) => { if (u && u.available) setUpd(u); }).catch(() => {}); }, 3000);
+    return () => clearTimeout(t);
+  }, []);
+  const checkNow = async () => {
+    setUpdMsg('Checking…');
+    try {
+      const u = await checkForUpdate();
+      if (u.available) { setUpdMsg(''); setSettings(false); setTimeout(() => setUpd(u), 300); }
+      else setUpdMsg(u.none ? (u.status === 404 ? `GitHub can't see ${REPO} (private or wrong name?)` : 'No releases yet') : u.version && !u.url ? 'No APK attached' : 'Up to date ✓');
+    } catch (e) { setUpdMsg(e && e.message ? `Check failed: ${e.message}` : 'Check failed'); }
+  };
+  useEffect(() => { Animated.spring(knobS, { toValue: drag != null ? 1.8 : 1, friction: 5, tension: 160, useNativeDriver: true }).start(); }, [drag != null]);
+  const sleepTimer = useRef(null);
+
+  const lastSaved = useRef(null);
+  const save = () => {
+    const c = st.current;
+    FileSystem.writeAsStringAsync(STORE, JSON.stringify({ tracks: c.tracks, last: c.active ? c.active.id : (lastSaved.current || null), shuffle: c.shuffle, repeat: c.repeat, rate: c.rate, folders: c.folders, removed: c.removed, playlists: c.playlists, autoSync: c.autoSync, az: c.az })).catch(() => {});
+  };
+
+  const upgradeMeta = async (list) => {
+    const patches = {};
+    for (const x of list) {
+      if (x.metaTried) continue;
+      const id = x.uri.split('/').pop().replace(/\.[^.]+$/, '');
+      const m = await readMeta(x.uri, id);
+      patches[x.uri] = { metaTried: true, name: m.title || x.name, artist: m.artist || x.artist, album: m.album || x.album, cover: m.cover || x.cover };
+    }
+    if (!Object.keys(patches).length) return;
+    setTracks((p) => p.map((x) => (patches[x.uri] ? { ...x, ...patches[x.uri] } : x)));
+    try {
+      const q = await TrackPlayer.getQueue();
+      for (let i = 0; i < q.length; i++) {
+        const pt = patches[q[i].id];
+        if (pt) await TrackPlayer.updateMetadataForTrack(i, { title: pt.name, artist: pt.artist || 'Unknown artist', album: pt.album, artwork: pt.cover });
+      }
+    } catch (e) {}
+  };
+
+  const loadQueue = async (list, startUri, o = {}) => {
+    const sh = o.sh !== undefined ? o.sh : st.current.shuffle;
+    const first = list.find((x) => x.uri === startUri);
+    const q = sh && first ? [first, ...shuffleArr(list.filter((x) => x.uri !== startUri))] : list;
+    suspendResume(true);
+    try {
+      await TrackPlayer.reset();
+      await TrackPlayer.add(q.map(toRn));
+      const at = Math.max(0, q.findIndex((x) => x.uri === startUri));
+      if (at) await TrackPlayer.skip(at);
+      if (o.pos) {
+        // seeking before the player has loaded the file gets ignored, so wait until it is ready
+        for (let i = 0; i < 30; i++) {
+          const s = (await TrackPlayer.getPlaybackState()).state;
+          if (s === State.Ready || s === State.Paused || s === State.Playing) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        await TrackPlayer.seekTo(o.pos / 1000);
+      }
+      if (o.play) await TrackPlayer.play();
+    } finally { suspendResume(false); }
+  };
+
+  useEffect(() => {
+    (async () => {
+      try {
+        if (Platform.OS === 'android' && Platform.Version >= 33) PermissionsAndroid.request('android.permission.POST_NOTIFICATIONS').catch(() => {});
+        await setupPlayer();
+      } catch (e) { setMsg('Player setup failed: ' + (e && e.message)); }
+      try {
+        await FileSystem.makeDirectoryAsync(DIR, { intermediates: true });
+        const d = JSON.parse(await FileSystem.readAsStringAsync(STORE));
+        const ok = [];
+        for (const x of d.tracks || []) if ((await FileSystem.getInfoAsync(x.uri)).exists) ok.push(x);
+        setTracks(ok); setShuffle(!!d.shuffle); setRepeat(d.repeat || 'off'); setRate(d.rate || 1); setFolders(d.folders || []); setRemoved(d.removed || []);
+        { const have = new Set(ok.map((x) => x.uri)); setPlaylists((d.playlists || []).map((pl) => ({ ...pl, uris: (pl.uris || []).filter((u) => have.has(u)) }))); }
+        setAutoSync(d.autoSync !== false); setAz(!!d.az);
+        lastSaved.current = d.last || null;
+        const q = await TrackPlayer.getQueue();
+        const r = await readResume();
+        const lastId = r && ok.some((x) => x.uri === r.id) ? r.id : d.last;
+        let at = r && r.id === lastId ? r.pos || 0 : d.pos || 0;
+        if (r && r.id === lastId && r.dur && at > r.dur - 3000) at = 0; // it had basically finished
+        if (!q.length && lastId && ok.some((x) => x.uri === lastId)) await loadQueue(ok, lastId, { play: false, pos: at, sh: !!d.shuffle });
+        upgradeMeta(ok);
+      } catch (e) {}
+      setReady(true);
+    })();
+    return () => clearTimeout(sleepTimer.current);
+  }, []);
+  useEffect(() => { if (ready) save(); }, [tracks, index, shuffle, repeat, rate, ready, folders, removed, playlists, autoSync, az]);
+  useEffect(() => { if (!ready) return; const id = setInterval(() => { save(); saveResume(); }, 3000); return () => clearInterval(id); }, [ready]);
+  useEffect(() => {
+    if (!ready) return;
+    const sub = AppState.addEventListener('change', (x) => { if (x !== 'active') { save(); saveResume(true); } });
+    return () => sub.remove();
+  }, [ready]);
+  useEffect(() => { if (ready && !playing) saveResume(true); }, [playing, ready]);
+  useEffect(() => {
+    if (!ready) return;
+    TrackPlayer.setRepeatMode(REPEAT[repeat]).catch(() => {});
+    TrackPlayer.setRate(rate).catch(() => {});
+  }, [repeat, rate, ready]);
+  useEffect(() => { Animated.spring(scale, { toValue: playing ? 1 : 0.88, useNativeDriver: true, friction: 6 }).start(); }, [playing]);
+  useTrackPlayerEvents([Event.PlaybackError], () => setMsg("Couldn't play this file"));
+
+
+  const playAt = async (i) => {
+    const t = st.current.tracks[i];
+    if (!t) return;
+    const sh = st.current.shown;
+    const list = sh && sh.some((x) => x.uri === t.uri) ? sh : st.current.tracks;
+    setMsg('');
+    try { await loadQueue(list, t.uri, { play: true }); } catch (e) { setMsg("Couldn't play this file"); }
+  };
+  const toggle = async () => {
+    try {
+      if (!(await TrackPlayer.getActiveTrack())) { if (st.current.tracks.length) await playAt(0); return; }
+      playing ? await TrackPlayer.pause() : await TrackPlayer.play();
+    } catch (e) {}
+  };
+  const next = () => TrackPlayer.skipToNext().catch(() => TrackPlayer.skip(0).then(() => TrackPlayer.play()).catch(() => {}));
+  const prev = async () => {
+    if (st.current.pos > 3000) return TrackPlayer.seekTo(0);
+    try { await TrackPlayer.skipToPrevious(); } catch (e) {
+      try { const q = await TrackPlayer.getQueue(); await TrackPlayer.skip(q.length - 1); await TrackPlayer.play(); } catch (e2) {}
+    }
+  };
+  const seekBy = (ms) => {
+    const { pos: p, dur: d } = st.current;
+    if (d) TrackPlayer.seekTo(Math.max(0, Math.min(d - 500, p + ms)) / 1000);
+  };
+  const applyShuffle = async (on) => {
+    try {
+      const ci = await TrackPlayer.getActiveTrackIndex();
+      if (ci == null) return;
+      const q = await TrackPlayer.getQueue();
+      const order = st.current.tracks.map((x) => x.uri);
+      const rest = q.slice(ci + 1);
+      await TrackPlayer.removeUpcomingTracks();
+      await TrackPlayer.add(on ? shuffleArr(rest) : [...rest].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)));
+    } catch (e) {}
+  };
+  const cycleRate = () => setRate(RATES[(RATES.indexOf(rate) + 1) % RATES.length]);
+  const cycleSleep = () => {
+    const n = SLEEPS[(SLEEPS.indexOf(sleep) + 1) % SLEEPS.length];
+    setSleep(n); clearTimeout(sleepTimer.current);
+    if (n) sleepTimer.current = setTimeout(() => { TrackPlayer.pause().catch(() => {}); setSleep(0); }, n * 60000);
+  };
+  const toggleFav = (i) => setTracks((p) => p.map((x, k) => (k === i ? { ...x, fav: !x.fav } : x)));
+  const flash = (m) => { setMsg(m); setTimeout(() => setMsg(''), 2500); };
+
+  /* ----- playlists ----- */
+  const toggleInPlaylist = (id, uri) => {
+    const pl = st.current.playlists.find((x) => x.id === id);
+    if (!pl) return;
+    const has = pl.uris.includes(uri);
+    setPlaylists((p) => p.map((x) => (x.id === id ? { ...x, uris: has ? x.uris.filter((u) => u !== uri) : [...x.uris, uri] } : x)));
+    flash(has ? `Removed from "${pl.name}"` : `Added to "${pl.name}"`);
+  };
+  const openNewPlaylist = (uri) => { setNameText(''); setNameDlg({ mode: 'new', uri }); };
+  const submitName = () => {
+    const name = nameText.trim();
+    if (!name || !nameDlg) return;
+    const d = nameDlg;
+    setNameDlg(null);
+    if (d.mode === 'rename') setPlaylists((p) => p.map((x) => (x.id === d.id ? { ...x, name } : x)));
+    else {
+      setPlaylists((p) => [...p, { id: 'pl_' + Date.now(), name, uris: d.uri ? [d.uri] : [] }]);
+      if (d.uri) flash(`Added to "${name}"`);
+    }
+  };
+  const deletePlaylist = (pl) => Alert.alert('Delete playlist?', `"${pl.name}" will be deleted. Your songs are not touched.`, [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Delete', style: 'destructive', onPress: () => { setPlaylists((p) => p.filter((x) => x.id !== pl.id)); setGroup((g) => (g && g.type === 'playlist' && g.id === pl.id ? null : g)); } },
+  ]);
+  const playPlaylist = async (pl) => {
+    const list = pl.uris.map((u) => st.current.tracks.find((x) => x.uri === u)).filter(Boolean);
+    if (!list.length) { flash('This playlist is empty'); return; }
+    try { await loadQueue(list, list[0].uri, { play: true }); } catch (e) { setMsg("Couldn't play this playlist"); }
+  };
+  const playNext = async (i) => {
+    const t = st.current.tracks[i];
+    if (!t) return;
+    if (!st.current.active) { playAt(i); return; }
+    if (st.current.active.id === t.uri) { flash('Already playing'); return; }
+    try {
+      const q = await TrackPlayer.getQueue();
+      const qi = q.findIndex((x) => x.id === t.uri);
+      if (qi >= 0) await TrackPlayer.remove(qi);
+      const ci = await TrackPlayer.getActiveTrackIndex();
+      await TrackPlayer.add(toRn(t), (ci == null ? -1 : ci) + 1);
+      flash(`Playing next: ${t.name}`);
+    } catch (e) { flash("Couldn't queue that song"); }
+  };
+
+
+  const AUDIO = /\.(mp3|m4a|aac|wav|flac|ogg|oga|opus|wma|amr|mka)$/i;
+  const syncing = useRef(false);
+
+  const importAssets = async (assets, silent) => {
+    if (!silent) setMsg('Importing…');
+    const have = new Set(st.current.tracks.map((x) => x.key));
+    const added = [];
+    for (const a of assets) {
+      const key = a.name + ':' + (a.size || 0);
+      if (have.has(key)) continue;
+      have.add(key);
+      const ext = (a.name.match(/\.(\w+)$/) || [0, 'mp3'])[1];
+      const id = `${Date.now()}_${added.length}`;
+      const uri = `${DIR}${id}.${ext}`;
+      try {
+        await FileSystem.copyAsync({ from: a.uri, to: uri });
+        const m = await readMeta(uri, id);
+        added.push({ key, src: a.uri, uri, name: m.title || a.name.replace(/\.[^.]+$/, ''), artist: m.artist, album: m.album, cover: m.cover, fav: false, metaTried: true });
+      } catch (e) {}
+    }
+    if (!added.length) { if (!silent) { setMsg('Nothing new was added'); setTimeout(() => setMsg(''), 2500); } return 0; }
+    if (silent) { setMsg(`Added ${added.length} new ${added.length === 1 ? 'song' : 'songs'} from your folders`); setTimeout(() => setMsg(''), 3000); }
+    else setMsg('');
+    const list = [...st.current.tracks, ...added];
+    setTracks(list);
+    setRemoved((p) => p.filter((u) => !added.some((x) => x.src === u)));
+    try {
+      if (!(await TrackPlayer.getActiveTrack())) await loadQueue(list, added[0].uri, { play: !silent });
+      else await TrackPlayer.add(added.map(toRn));
+    } catch (e) {}
+    return added.length;
+  };
+
+  const pickFiles = async () => {
+    setMenu(false);
+    const res = await DocumentPicker.getDocumentAsync({ type: 'audio/*', multiple: true, copyToCacheDirectory: false });
+    if (res.canceled) return;
+    await importAssets(res.assets);
+  };
+
+  // Walk a folder (and its subfolders). Files whose source URI is in `skip` are not touched again.
+  const walk = async (dirUri, out, skip, depth = 0) => {
+    const SAF = FileSystem.StorageAccessFramework;
+    let items = [];
+    try { items = await SAF.readDirectoryAsync(dirUri); } catch (e) { return; }
+    for (const u of items) {
+      const name = decodeURIComponent(u).split(/[\/:]/).pop() || '';
+      if (AUDIO.test(name)) {
+        if (skip.has(u)) continue;
+        let size = 0;
+        try { const i = await FileSystem.getInfoAsync(u); size = i.size || 0; } catch (e) {}
+        out.push({ uri: u, name, size });
+      } else if (depth < 4 && !/\.\w{2,5}$/.test(name)) {
+        await walk(u, out, skip, depth + 1);
+      }
+    }
+  };
+  const knownSrc = () => new Set(st.current.tracks.map((x) => x.src).filter(Boolean));
+
+  // Saved folders: re-scan them and add any new songs automatically.
+  const syncFolders = async (force) => {
+    const c = st.current;
+    if (syncing.current || !c.folders.length || (!force && c.autoSync === false)) return;
+    syncing.current = true;
+    try {
+      const skip = new Set([...knownSrc(), ...c.removed]);
+      const found = [];
+      for (const f of c.folders) await walk(f.uri, found, skip);
+      if (found.length) await importAssets(found, true);
+    } catch (e) {} finally { syncing.current = false; }
+  };
+  const syncRef = useRef(); syncRef.current = syncFolders;
+  useEffect(() => {
+    if (!ready) return;
+    syncRef.current();
+    const id = setInterval(() => syncRef.current(), 60000);
+    const sub = AppState.addEventListener('change', (x) => { if (x === 'active') syncRef.current(); });
+    return () => { clearInterval(id); sub.remove(); };
+  }, [ready]);
+
+  const pickFolder = async () => {
+    setMenu(false);
+    try {
+      const perm = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
+      if (!perm.granted) return;
+      const name = decodeURIComponent(perm.directoryUri).split(/[\/:]/).filter(Boolean).pop() || 'Folder';
+      if (!st.current.folders.some((f) => f.uri === perm.directoryUri)) setFolders((p) => [...p, { uri: perm.directoryUri, name }]);
+      setMsg('Scanning folder…');
+      const found = [];
+      await walk(perm.directoryUri, found, knownSrc());
+      if (!found.length) { setMsg(`Saved "${name}". New songs added to it will appear automatically`); setTimeout(() => setMsg(''), 3500); return; }
+      await importAssets(found);
+    } catch (e) { setMsg("Couldn't open that folder"); setTimeout(() => setMsg(''), 2500); }
+  };
+  const removeFolder = (f) => { setFolders((p) => p.filter((x) => x.uri !== f.uri)); setMsg(`Stopped syncing "${f.name}" (songs kept)`); setTimeout(() => setMsg(''), 2500); };
+
+  const clearAll = () => Alert.alert('Remove all songs?', 'This deletes every song from this app. Your original files are not touched.', [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Remove all', style: 'destructive', onPress: async () => {
+      const list = st.current.tracks;
+      try { await TrackPlayer.reset(); } catch (e) {}
+      list.forEach((t) => { FileSystem.deleteAsync(t.uri, { idempotent: true }).catch(() => {}); if (t.cover) FileSystem.deleteAsync(t.cover, { idempotent: true }).catch(() => {}); });
+      setRemoved((p) => [...new Set([...p, ...list.map((t) => t.src).filter(Boolean)])]);
+      setPlaylists((p) => p.map((pl) => ({ ...pl, uris: [] })));
+      setTracks([]); setGroup(null); setSettings(false);
+    } },
+  ]);
+  const remove = (i) => Alert.alert('Remove song?', tracks[i].name, [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Remove', style: 'destructive', onPress: async () => {
+      const t = tracks[i];
+      try {
+        const q = await TrackPlayer.getQueue();
+        const qi = q.findIndex((x) => x.id === t.uri);
+        if (st.current.active && st.current.active.id === t.uri) await TrackPlayer.reset();
+        else if (qi >= 0) await TrackPlayer.remove(qi);
+      } catch (e) {}
+      if (t.src) setRemoved((p) => (p.includes(t.src) ? p : [...p, t.src]));
+      FileSystem.deleteAsync(t.uri, { idempotent: true }).catch(() => {});
+      if (t.cover) FileSystem.deleteAsync(t.cover, { idempotent: true }).catch(() => {});
+      setTracks((p) => p.filter((x) => x.uri !== t.uri));
+      setPlaylists((p) => p.map((pl) => ({ ...pl, uris: pl.uris.filter((u) => u !== t.uri) })));
+    } },
+  ]);
+
+  const pan = useRef(PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onMoveShouldSetPanResponder: () => true,
+    onPanResponderTerminationRequest: () => false,
+    onPanResponderGrant: (e) => { bar.current.x0 = e.nativeEvent.locationX; setDrag(Math.min(1, Math.max(0, bar.current.x0 / bar.current.w))); },
+    onPanResponderMove: (_, gs) => setDrag(Math.min(1, Math.max(0, (bar.current.x0 + gs.dx) / bar.current.w))),
+    onPanResponderRelease: (_, gs) => {
+      const f = Math.min(1, Math.max(0, (bar.current.x0 + gs.dx) / bar.current.w));
+      if (st.current.dur) TrackPlayer.seekTo((f * st.current.dur) / 1000);
+      setDrag(null);
+    },
+    onPanResponderTerminate: () => setDrag(null),
+  })).current;
+
+  const cur = tracks[index];
+  const q = query.trim().toLowerCase();
+  const gtype = tab === 'albums' ? 'album' : 'artist';
+  const gkey = (x) => ((gtype === 'album' ? x.album : x.artist) || '').trim() || (gtype === 'album' ? 'Unknown album' : 'Unknown artist');
+  const grouping = (tab === 'albums' || tab === 'artists' || tab === 'playlists') && !group;
+  const inPlaylist = !!group && group.type === 'playlist';
+  const plGroup = inPlaylist ? playlists.find((p) => p.id === group.id) : null;
+  const matches = (x) => !q || (x.name + ' ' + (x.artist || '')).toLowerCase().includes(q);
+  let shown;
+  if (inPlaylist) { // playlists keep their own order
+    const byUri = new Map(tracks.map((x, i) => [x.uri, { ...x, i }]));
+    shown = plGroup ? plGroup.uris.map((u) => byUri.get(u)).filter(Boolean).filter(matches) : [];
+  } else {
+    shown = tracks.map((x, i) => ({ ...x, i })).filter((x) => (tab !== 'fav' || x.fav)
+      && (!group || gkey(x).toLowerCase() === group.name.toLowerCase()) && matches(x));
+    if (az) shown = [...shown].sort((a, b) => a.name.localeCompare(b.name));
+  }
+  let groupsList = [];
+  if (grouping && tab === 'playlists') {
+    groupsList = playlists.filter((pl) => !q || pl.name.toLowerCase().includes(q)).map((pl) => {
+      const ts = pl.uris.map((u) => tracks.find((x) => x.uri === u)).filter(Boolean);
+      return { isGroup: true, isPlaylist: true, id: pl.id, gkey: pl.name, count: ts.length, cover: (ts.find((x) => x.cover) || {}).cover || null };
+    });
+  } else if (grouping) {
+    const m = new Map();
+    tracks.forEach((x) => {
+      const k = gkey(x), lk = k.toLowerCase();
+      if (!m.has(lk)) m.set(lk, { isGroup: true, gkey: k, count: 0, cover: null, artists: new Set() });
+      const g = m.get(lk); g.count++; if (!g.cover && x.cover) g.cover = x.cover; if (x.artist) g.artists.add(x.artist);
+    });
+    groupsList = [...m.values()].filter((g) => !q || g.gkey.toLowerCase().includes(q)).sort((a, b) => a.gkey.localeCompare(b.gkey));
+  }
+  st.current.shown = shown;
+  const sheetData = () => {
+    if (!sheet) return null;
+    if (sheet.type === 'playlist') {
+      const pl = playlists.find((x) => x.id === sheet.id);
+      if (!pl) return null;
+      return { title: pl.name, sub: plural(pl.uris.length, 'song'), items: [
+        { label: 'Play', onPress: () => playPlaylist(pl) },
+        { label: 'Rename', onPress: () => { setNameText(pl.name); setNameDlg({ mode: 'rename', id: pl.id }); } },
+        { label: 'Delete playlist', danger: true, onPress: () => deletePlaylist(pl) },
+      ] };
+    }
+    const t = tracks[sheet.i];
+    if (!t) return null;
+    const items = [
+      { label: 'Play', onPress: () => playAt(sheet.i) },
+      { label: 'Play next', onPress: () => playNext(sheet.i) },
+      { label: 'Add to playlist', value: '›', onPress: () => setPicker({ uri: t.uri }) },
+    ];
+    if (sheet.plId) items.push({ label: 'Remove from this playlist', onPress: () => toggleInPlaylist(sheet.plId, t.uri) });
+    items.push({ label: t.fav ? 'Remove from favorites' : 'Add to favorites', onPress: () => toggleFav(sheet.i) });
+    items.push({ label: 'Remove from library', danger: true, onPress: () => remove(sheet.i) });
+    return { title: t.name, sub: [t.artist, t.album].filter(Boolean).join(' — ') || 'Unknown artist', items };
+  };
+  const frac = drag != null ? drag : dur ? pos / dur : 0;
+  const art = pal(cur ? cur.name : 'x');
+  const accent = art[0];
+  useEffect(() => {
+    if (cur && dur && Math.abs((cur.d || 0) - dur) > 1000) setTracks((p) => p.map((x, k) => (k === index ? { ...x, d: Math.round(dur) } : x)));
+  }, [dur, index]);
+  const rot = useRef(new Animated.Value(0)).current;
+  const enter = useRef(new Animated.Value(0)).current;
+  const [layers, setLayers] = useState(() => [{ k: 0, colors: art, op: new Animated.Value(1) }]);
+  const lastCols = useRef(art);
+  const layerKey = useRef(0);
+
+  useEffect(() => { Animated.timing(enter, { toValue: 1, duration: 800, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start(); }, []);
+  useEffect(() => {
+    if (lastCols.current === art) return;
+    lastCols.current = art;
+    const op = new Animated.Value(0);
+    const k = ++layerKey.current;
+    setLayers((p) => [...p, { k, colors: art, op }]);
+    Animated.timing(op, { toValue: 1, duration: 1100, useNativeDriver: true }).start(() => setLayers((p) => p.filter((l) => l.k >= k)));
+  }, [art]);
+  const spin = () => rot.stopAnimation((v) => {
+    Animated.timing(rot, { toValue: 1, duration: (1 - v) * 14000, easing: Easing.linear, useNativeDriver: true }).start(({ finished }) => {
+      if (finished) { rot.setValue(0); if (st.current.playing) spin(); }
+    });
+  });
+  useEffect(() => { if (playing && !statsOpen) spin(); else rot.stopAnimation(); }, [playing, statsOpen]);
+
+  const spinDeg = rot.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
+  const enterStyle = { opacity: enter, transform: [{ translateY: enter.interpolate({ inputRange: [0, 1], outputRange: [28, 0] }) }] };
+
+  return (
+    <View style={s.root}>
+      <StatusBar style="light" />
+      <LinearGradient colors={['#0a0920', '#15113a', '#0a0920']} style={StyleSheet.absoluteFill} />
+      {layers.map((l) => <BgLayer key={l.k} colors={l.colors} op={l.op} paused={statsOpen} />)}
+      <BlurView pointerEvents="none" intensity={80} tint="dark" experimentalBlurMethod="dimezisBlurView" style={StyleSheet.absoluteFill} />
+
+      <SafeAreaView style={s.safe}>
+        <FlatList
+              ref={listRef}
+              data={grouping ? groupsList : shown}
+              keyExtractor={(x) => (x.isGroup ? 'g:' + x.gkey : x.uri)}
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ paddingBottom: 24 }}
+              ListFooterComponent={tracks.length > 0 ? <Text style={s.hint}>Long-press a song for more options</Text> : null}
+              ListHeaderComponent={<View>
+        <View style={s.header}>
+          <View style={{ flexShrink: 1 }}>
+            <AnimTitle text="MP3 Nano" style={s.title} />
+            <Text style={s.sub}>{tracks.length} {tracks.length === 1 ? 'song' : 'songs'}</Text>
+          </View>
+          <View style={{ flexDirection: 'row', flexShrink: 0, marginLeft: 8 }}>
+            <Tap onPress={() => setStatsOpen(true)} scaleTo={0.86} style={{ marginRight: 10 }}>
+              <Glass round style={s.addBtn}><BarsIcon /></Glass>
+            </Tap>
+            <Tap onPress={() => setSettings(true)} scaleTo={0.86} rotate={180} style={{ marginRight: 10 }}>
+              <Glass round style={s.addBtn}><Text style={s.gear}>⚙</Text></Glass>
+            </Tap>
+            <Tap onPress={() => setMenu(true)} scaleTo={0.86} rotate={90}>
+              <Glass round style={s.addBtn}><PlusIcon /></Glass>
+            </Tap>
+          </View>
+        </View>
+
+        <Animated.View style={enterStyle}>
+          <Glass style={s.card}>
+            <Animated.View style={[s.discWrap, { shadowColor: accent, transform: [{ scale }] }]}>
+              <Animated.View style={[s.disc, { transform: [{ rotate: spinDeg }] }]}>
+                {cur && cur.cover ? <Image source={{ uri: cur.cover }} style={s.discArt} /> : null}
+                {[0.93, 0.8, 0.67, 0.54].map((f) => <View key={f} style={[s.groove, { width: D * f, height: D * f, borderRadius: D }, cur && cur.cover && { borderColor: 'rgba(0,0,0,0.2)' }]} />)}
+                {cur && cur.cover ? (
+                  <View style={s.spindle}><View style={s.hole} /></View>
+                ) : (
+                  <LinearGradient colors={art} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.label}>
+                    <View style={s.labelDot} />
+                    <View style={s.hole} />
+                  </LinearGradient>
+                )}
+              </Animated.View>
+              <LinearGradient pointerEvents="none" colors={['rgba(255,255,255,0.22)', 'rgba(255,255,255,0)', 'rgba(255,255,255,0.08)']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.shine} />
+            </Animated.View>
+
+            <Swap k={playing ? 1 : cur ? 2 : 3}><Text style={s.kicker}>{(playing ? 'NOW PLAYING' : cur ? 'PAUSED' : 'READY') + (cur ? `  ·  ${index + 1}/${tracks.length}` : '')}</Text></Swap>
+            <View style={s.titleRow}>
+              <Swap k={cur ? cur.name : ''} style={{ flexShrink: 1 }}><Text style={s.now} numberOfLines={1}>{cur ? cur.name : 'Not playing'}</Text></Swap>
+              {cur && <Tap onPress={() => toggleFav(index)} haptic hitSlop={10}><Pop k={cur.fav} from={0.4}><Text style={[s.heart, cur.fav && { color: accent }]}>{cur.fav ? '♥' : '♡'}</Text></Pop></Tap>}
+            </View>
+            <Swap k={cur ? cur.name : ''}><Text style={s.nowSub}>{msg || (cur ? [cur.artist, cur.album].filter(Boolean).join(' — ') || 'Unknown artist' : 'Add songs to get started')}</Text></Swap>
+
+            <View style={s.barHit} {...pan.panHandlers} onLayout={(e) => (bar.current.w = e.nativeEvent.layout.width)}>
+              <View pointerEvents="none" style={s.bar}>
+                <LinearGradient colors={[art[0], art[1]]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={[s.fill, { width: `${frac * 100}%` }]} />
+              </View>
+              <Animated.View pointerEvents="none" style={[s.knob, { left: `${frac * 100}%`, shadowColor: accent, transform: [{ translateX: -7 }, { scale: knobS }] }]} />
+            </View>
+            <View style={s.times}>
+              <Text style={s.time}>{fmt(drag != null ? drag * dur : pos)}</Text>
+              <Text style={s.time}>-{fmt(dur - (drag != null ? drag * dur : pos))}</Text>
+            </View>
+
+            <View style={s.ctrls}>
+              <Tap onPress={() => seekBy(-15000)} nudge={-9} style={s.sk2}><Text style={s.sk2T}>−15</Text></Tap>
+              <Tap onPress={prev} haptic nudge={-12} scaleTo={0.85} style={s.sk}><SkipIcon dir="l" c="#fff" /></Tap>
+              <Tap onPress={toggle} haptic scaleTo={0.88} style={[s.play, { shadowColor: accent }]}>
+                <PulseRing active={playing} color={accent} />
+                <Pop k={playing} from={0.5}>{playing ? <PauseIcon c="#1b1740" /> : <PlayIcon c="#1b1740" />}</Pop>
+              </Tap>
+              <Tap onPress={() => next(false)} haptic nudge={12} scaleTo={0.85} style={s.sk}><SkipIcon dir="r" c="#fff" /></Tap>
+              <Tap onPress={() => seekBy(15000)} nudge={9} style={s.sk2}><Text style={s.sk2T}>+15</Text></Tap>
+            </View>
+
+            <View style={s.pills}>
+              <Pill on={shuffle} label="Shuffle" onPress={() => { setShuffle(!shuffle); applyShuffle(!shuffle); }} />
+              <Pill on={repeat !== 'off'} label={repeat === 'one' ? 'Repeat 1' : repeat === 'all' ? 'Repeat all' : 'Repeat'} onPress={() => setRepeat(repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off')} />
+              <Pill on={rate !== 1} label={`${rate}x`} onPress={cycleRate} />
+              <Pill on={sleep > 0} label={sleep ? `Sleep ${sleep}m` : 'Sleep'} onPress={cycleSleep} />
+            </View>
+          </Glass>
+        </Animated.View>
+
+<Animated.View style={enterStyle}>
+<TextInput value={query} onChangeText={setQuery} placeholder="Search" placeholderTextColor="rgba(255,255,255,0.4)" style={s.search} />
+<View style={s.listPills}>
+              <Pill on={tab === 'all'} label="All" onPress={() => { setTab('all'); setGroup(null); }} />
+              <Pill on={tab === 'fav'} label="Favorites" onPress={() => { setTab('fav'); setGroup(null); }} />
+              <Pill on={tab === 'albums'} label="Albums" onPress={() => { setTab('albums'); setGroup(null); }} />
+              <Pill on={tab === 'artists'} label="Artists" onPress={() => { setTab('artists'); setGroup(null); }} />
+              <Pill on={tab === 'playlists'} label="Playlists" onPress={() => { setTab('playlists'); setGroup(null); }} />
+              <Pill on={az} label="A–Z" onPress={() => setAz(!az)} />
+            </View>
+            {group && (
+              <View style={s.groupBar}>
+                <Tap onPress={() => setGroup(null)} hitSlop={8}><Text style={s.back}>‹ Back</Text></Tap>
+                <Text style={s.groupT} numberOfLines={1}>{inPlaylist ? (plGroup ? plGroup.name : '') : group.name}</Text>
+                {inPlaylist && plGroup && plGroup.uris.length > 0 && <Tap onPress={() => playPlaylist(plGroup)} hitSlop={8}><Text style={s.back}>▶ Play</Text></Tap>}
+              </View>
+            )}
+            {tab === 'playlists' && !group && (
+              <Tap onPress={() => openNewPlaylist(null)} activeOpacity={0.6} style={s.row}>
+                <View style={[s.thumb, { backgroundColor: 'rgba(255,255,255,0.12)' }]}><Text style={s.thumbT}>＋</Text></View>
+                <View style={s.rowMid}><Text style={s.rowT}>New playlist</Text></View>
+              </Tap>
+            )}
+</Animated.View>
+</View>}
+              ListEmptyComponent={<Text style={s.empty}>{inPlaylist && !q ? 'This playlist is empty. Long-press a song and choose "Add to playlist".' : tab === 'playlists' && !group && !q ? 'No playlists yet. Tap "New playlist" above.' : tracks.length ? 'No matches' : 'Tap + to add music from your phone'}</Text>}
+              renderItem={({ item, index: ri }) => <Enter i={ri}>{((item) => {
+                if (item.isGroup && item.isPlaylist) {
+                  return (
+                    <Tap onPress={() => setGroup({ type: 'playlist', id: item.id })} onLongPress={() => setSheet({ type: 'playlist', id: item.id })} activeOpacity={0.6} style={s.row}>
+                      {item.cover ? <Image source={{ uri: item.cover }} style={s.thumb} /> : <LinearGradient colors={pal(item.gkey)} style={s.thumb}><Text style={s.thumbT}>≡</Text></LinearGradient>}
+                      <View style={s.rowMid}>
+                        <Text style={s.rowT} numberOfLines={1}>{item.gkey}</Text>
+                        <Text style={s.rowSub} numberOfLines={1}>{plural(item.count, 'song')}</Text>
+                      </View>
+                      <Text style={s.heartSm}>›</Text>
+                    </Tap>
+                  );
+                }
+                if (item.isGroup) {
+                  const sub = gtype === 'album' ? [item.artists.size > 1 ? 'Various artists' : [...item.artists][0], `${item.count} ${item.count === 1 ? 'song' : 'songs'}`] : [`${item.count} ${item.count === 1 ? 'song' : 'songs'}`];
+                  return (
+                    <Tap onPress={() => setGroup({ type: gtype, name: item.gkey })} activeOpacity={0.6} style={s.row}>
+                      {item.cover ? <Image source={{ uri: item.cover }} style={s.thumb} /> : <LinearGradient colors={pal(item.gkey)} style={s.thumb}><Text style={s.thumbT}>{gtype === 'album' ? '◉' : '☺'}</Text></LinearGradient>}
+                      <View style={s.rowMid}>
+                        <Text style={s.rowT} numberOfLines={1}>{item.gkey}</Text>
+                        <Text style={s.rowSub} numberOfLines={1}>{sub.filter(Boolean).join('  ·  ')}</Text>
+                      </View>
+                      <Text style={s.heartSm}>›</Text>
+                    </Tap>
+                  );
+                }
+                const i = item.i;
+                const on = i === index;
+                return (
+                  <Tap onPress={() => playAt(i)} onLongPress={() => setSheet({ type: 'song', i, plId: plGroup ? plGroup.id : null })} activeOpacity={0.6}
+                    style={[s.row, on && { backgroundColor: accent + '33', borderColor: accent + '66' }]}>
+                    {item.cover ? <Image source={{ uri: item.cover }} style={s.thumb} /> : <LinearGradient colors={pal(item.name)} style={s.thumb}><Text style={s.thumbT}>♪</Text></LinearGradient>}
+                    <View style={s.rowMid}>
+                      <Text style={[s.rowT, on && s.rowTOn]} numberOfLines={1}>{item.name}</Text>
+                      <Text style={s.rowSub} numberOfLines={1}>{[item.artist, item.d ? fmt(item.d) : null].filter(Boolean).join('  ·  ') || ' '}</Text>
+                    </View>
+                    {on && playing && !statsOpen && <Eq />}
+                    <Tap onPress={() => toggleFav(i)} hitSlop={8}><Pop k={item.fav} from={0.4}><Text style={[s.heartSm, item.fav && { color: accent }]}>{item.fav ? '♥' : '♡'}</Text></Pop></Tap>
+                  </Tap>
+                );
+              })(item)}</Enter>}
+            />
+        <UpdateModal upd={upd} accent={accent} onClose={() => setUpd(null)} />
+        <MiniPlayer cur={cur} playing={playing} frac={frac} accent={accent} onToggle={toggle} onPrev={prev} onNext={() => next(false)} onOpen={() => listRef.current && listRef.current.scrollToOffset({ offset: 0, animated: true })} />
+      <Modal visible={settings} transparent animationType="slide" onRequestClose={() => setSettings(false)}>
+        <Pressable style={s.sheetBack} onPress={() => setSettings(false)}>
+          <Pressable style={s.sheet} onPress={() => {}}>
+            <Glass intensity={70} style={{ borderTopLeftRadius: 26, borderTopRightRadius: 26, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, overflow: 'hidden' }}>
+              <View style={s.sheetHead}>
+                <Text style={s.sheetT}>Settings</Text>
+                <Tap onPress={() => setSettings(false)} hitSlop={10}><Text style={s.back}>Done</Text></Tap>
+              </View>
+              <ScrollView style={{ maxHeight: 520 }} contentContainerStyle={{ paddingBottom: 28 }}>
+                <Text style={s.setSec}>PLAYBACK</Text>
+                <SRow label="Shuffle" right={<Switch value={shuffle} onValueChange={(v) => { setShuffle(v); applyShuffle(v); }} trackColor={{ false: 'rgba(255,255,255,0.2)', true: accent }} thumbColor="#fff" />} />
+                <SRow label="Repeat" value={repeat === 'one' ? 'One song' : repeat === 'all' ? 'All songs' : 'Off'} onPress={() => setRepeat(repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off')} />
+                <SRow label="Speed" value={`${rate}x`} onPress={cycleRate} />
+                <SRow label="Sleep timer" value={sleep ? `${sleep} min` : 'Off'} onPress={cycleSleep} />
+
+                <Text style={s.setSec}>LIBRARY</Text>
+                <SRow label="Sort songs A–Z" right={<Switch value={az} onValueChange={setAz} trackColor={{ false: 'rgba(255,255,255,0.2)', true: accent }} thumbColor="#fff" />} />
+                <SRow label="Auto-add new songs from folders" right={<Switch value={autoSync} onValueChange={setAutoSync} trackColor={{ false: 'rgba(255,255,255,0.2)', true: accent }} thumbColor="#fff" />} />
+                <SRow label="Add folder" value="›" onPress={() => { setSettings(false); setTimeout(pickFolder, 300); }} />
+                {folders.length > 0 && <SRow label="Sync folders now" value="›" onPress={() => { setSettings(false); syncRef.current(true); }} />}
+                {folders.map((f) => (
+                  <View key={f.uri} style={s.folderRow}>
+                    <Text style={s.folderT} numberOfLines={1}>📁  {f.name}</Text>
+                    <Tap onPress={() => removeFolder(f)} hitSlop={10}><Text style={s.folderX}>✕</Text></Tap>
+                  </View>
+                ))}
+                <SRow label="Remove all songs" danger onPress={clearAll} />
+
+                <Text style={s.setSec}>STATS</Text>
+                <SRow label="Listening stats" value="›" onPress={() => { setSettings(false); setTimeout(() => setStatsOpen(true), 300); }} />
+
+                <Text style={s.setSec}>ABOUT</Text>
+                <SRow label="Check for updates" value={updMsg || '›'} onPress={checkNow} />
+                <SRow label="MP3 Nano" value={`v${CURRENT}  ·  ${tracks.length} ${tracks.length === 1 ? 'song' : 'songs'}`} />
+              </ScrollView>
+            </Glass>
+          </Pressable>
+        </Pressable>
+      </Modal>
+      <ActionSheet data={sheetData()} onClose={() => setSheet(null)} />
+      <Modal visible={!!picker} transparent animationType="slide" onRequestClose={() => setPicker(null)}>
+        <Pressable style={s.sheetBack} onPress={() => setPicker(null)}>
+          <Pressable style={s.sheet} onPress={() => {}}>
+            <Glass intensity={70} style={{ borderTopLeftRadius: 26, borderTopRightRadius: 26, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, overflow: 'hidden' }}>
+              <View style={s.sheetHead}>
+                <Text style={s.sheetT}>Add to playlist</Text>
+                <Tap onPress={() => setPicker(null)} hitSlop={10}><Text style={s.back}>Done</Text></Tap>
+              </View>
+              <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ paddingBottom: 24 }}>
+                <SRow label="＋  New playlist" onPress={() => { const u = picker && picker.uri; setPicker(null); setTimeout(() => openNewPlaylist(u), 250); }} />
+                {playlists.map((pl) => {
+                  const has = !!picker && pl.uris.includes(picker.uri);
+                  return <SRow key={pl.id} label={pl.name} onPress={() => toggleInPlaylist(pl.id, picker.uri)} right={<Text style={[s.setV, has && { color: accent, fontWeight: '800' }]}>{has ? '✓' : plural(pl.uris.length, 'song')}</Text>} />;
+                })}
+                {playlists.length === 0 && <Text style={[s.stEmpty, { paddingHorizontal: 22 }]}>No playlists yet. Create one above.</Text>}
+              </ScrollView>
+            </Glass>
+          </Pressable>
+        </Pressable>
+      </Modal>
+      <Modal visible={!!nameDlg} transparent animationType="fade" onRequestClose={() => setNameDlg(null)}>
+        <Pressable style={[s.sheetBack, { justifyContent: 'flex-start', paddingTop: 110, paddingHorizontal: 24 }]} onPress={() => setNameDlg(null)}>
+          <Pressable onPress={() => {}}>
+            <Glass intensity={70} style={{ borderRadius: 22, padding: 20 }}>
+              <Text style={s.sheetT}>{nameDlg && nameDlg.mode === 'rename' ? 'Rename playlist' : 'New playlist'}</Text>
+              <TextInput value={nameText} onChangeText={setNameText} autoFocus maxLength={60} placeholder="Playlist name" placeholderTextColor="rgba(255,255,255,0.4)" returnKeyType="done" onSubmitEditing={submitName} style={[s.search, { marginTop: 14 }]} />
+              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginTop: 16 }}>
+                <Tap onPress={() => setNameDlg(null)} hitSlop={8}><Text style={[s.back, { color: 'rgba(255,255,255,0.65)' }]}>Cancel</Text></Tap>
+                <Tap onPress={submitName} hitSlop={8}><Text style={[s.back, { color: accent, marginRight: 0, opacity: nameText.trim() ? 1 : 0.4 }]}>{nameDlg && nameDlg.mode === 'rename' ? 'Save' : 'Create'}</Text></Tap>
+              </View>
+            </Glass>
+          </Pressable>
+        </Pressable>
+      </Modal>
+      <StatsSheet visible={statsOpen} onClose={closeStats} accent={accent} libCount={tracks.length} />
+      <Modal visible={menu} transparent animationType="fade" onRequestClose={() => setMenu(false)}>
+        <Pressable style={{ flex: 1 }} onPress={() => setMenu(false)}>
+          <View style={s.menu}>
+            <Glass style={{ borderRadius: 16, overflow: 'hidden' }}>
+              <Tap onPress={pickFiles} style={s.menuItem}><Text style={s.menuT}>Add file(s)</Text></Tap>
+              <View style={s.menuSep} />
+              <Tap onPress={pickFolder} style={s.menuItem}><Text style={s.menuT}>Add folder</Text></Tap>
+              {folders.length > 0 && <View style={s.menuSep} />}
+              {folders.length > 0 && <Text style={s.menuHead}>Synced folders</Text>}
+              {folders.map((f) => (
+                <View key={f.uri} style={s.folderRow}>
+                  <Text style={s.folderT} numberOfLines={1}>{f.name}</Text>
+                  <Tap onPress={() => removeFolder(f)} hitSlop={10}><Text style={s.folderX}>✕</Text></Tap>
+                </View>
+              ))}
+              {folders.length > 0 && <View style={s.menuSep} />}
+              {folders.length > 0 && <Tap onPress={() => { setMenu(false); syncRef.current(true); }} style={s.menuItem}><Text style={s.menuT}>Sync folders now</Text></Tap>}
+            </Glass>
+          </View>
+        </Pressable>
+      </Modal>
+      </SafeAreaView>
+    </View>
+  );
+}
+
+const D = 160;
+
+const g = StyleSheet.create({
+  glass: { overflow: 'hidden', borderRadius: 30, borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', borderTopColor: 'rgba(255,255,255,0.4)', backgroundColor: 'rgba(255,255,255,0.04)' },
+});
+
+const s = StyleSheet.create({
+  root: { flex: 1, backgroundColor: '#0a0920' },
+  safe: { flex: 1, paddingTop: Platform.OS === 'android' ? RNStatusBar.currentHeight : 0, paddingHorizontal: 16, paddingBottom: 12 },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingVertical: 12, paddingHorizontal: 4 },
+  title: { color: '#fff', fontSize: 28, fontFamily: 'Montserrat-ExtraBoldItalic', fontWeight: 'normal', letterSpacing: -0.5, textShadowColor: 'rgba(140,120,255,0.55)', textShadowOffset: { width: 0, height: 0 }, textShadowRadius: 14 },
+  sub: { color: 'rgba(255,255,255,0.6)', fontSize: 14, marginTop: 2 },
+  menu: { position: 'absolute', top: 90, right: 20, width: 240 },
+  gear: { color: '#fff', fontSize: 22, marginTop: -2 },
+  sheetBack: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' },
+  sheet: { width: '100%' },
+  sheetHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 22, paddingTop: 20, paddingBottom: 8 },
+  sheetT: { color: '#fff', fontSize: 22, fontWeight: '700' },
+  setSec: { color: 'rgba(255,255,255,0.5)', fontSize: 12, letterSpacing: 1, paddingHorizontal: 22, paddingTop: 18, paddingBottom: 4 },
+  setRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 13, paddingHorizontal: 22 },
+  setL: { color: '#fff', fontSize: 16, flex: 1, paddingRight: 12 },
+  setV: { color: 'rgba(255,255,255,0.6)', fontSize: 15 },
+  menuHead: { color: 'rgba(255,255,255,0.5)', fontSize: 12, paddingHorizontal: 18, paddingTop: 10, paddingBottom: 2 },
+  folderRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, paddingHorizontal: 18 },
+  folderT: { flex: 1, color: 'rgba(255,255,255,0.85)', fontSize: 14 },
+  folderX: { color: 'rgba(255,255,255,0.6)', fontSize: 16, paddingLeft: 12 },
+  groupBar: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
+  back: { color: '#fff', fontSize: 16, fontWeight: '600', marginRight: 14 },
+  groupT: { flex: 1, color: 'rgba(255,255,255,0.8)', fontSize: 16 },
+  menuItem: { paddingVertical: 15, paddingHorizontal: 18 },
+  menuT: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  menuSep: { height: 1, backgroundColor: 'rgba(255,255,255,0.15)' },
+  addBtn: { width: 46, height: 46, alignItems: 'center', justifyContent: 'center' },
+  card: { padding: 16, alignItems: 'center' },
+  discWrap: { width: D, height: D, borderRadius: D / 2, backgroundColor: '#101014', shadowOpacity: 0.6, shadowRadius: 26, shadowOffset: { width: 0, height: 8 }, elevation: 14 },
+  disc: { width: D, height: D, borderRadius: D / 2, backgroundColor: '#101014', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
+  discArt: { position: 'absolute', width: D, height: D, borderRadius: D / 2 },
+  spindle: { width: 28, height: 28, borderRadius: 14, backgroundColor: 'rgba(16,16,20,0.92)', borderWidth: 2, borderColor: 'rgba(255,255,255,0.35)', alignItems: 'center', justifyContent: 'center' },
+  groove: { position: 'absolute', borderWidth: 1, borderColor: 'rgba(255,255,255,0.07)' },
+  labelImg: { position: 'absolute', width: 76, height: 76, borderRadius: 38 },
+  label: { width: 76, height: 76, borderRadius: 38, alignItems: 'center', justifyContent: 'center' },
+  labelDot: { position: 'absolute', top: 7, width: 8, height: 8, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.85)' },
+  hole: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#101014' },
+  shine: { ...StyleSheet.absoluteFillObject, borderRadius: D / 2 },
+  kicker: { color: 'rgba(255,255,255,0.5)', fontSize: 11, fontWeight: '700', letterSpacing: 2.5, marginTop: 14 },
+  now: { color: '#fff', fontSize: 21, fontWeight: '800', flexShrink: 1 },
+  nowSub: { color: 'rgba(255,255,255,0.6)', fontSize: 13, marginTop: 2 },
+  barHit: { alignSelf: 'stretch', height: 28, justifyContent: 'center', marginTop: 8 },
+  bar: { height: 5, backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 3, overflow: 'hidden' },
+  fill: { height: 5, borderRadius: 3 },
+  knob: { position: 'absolute', width: 14, height: 14, borderRadius: 7, backgroundColor: '#fff', top: 7, shadowOpacity: 0.9, shadowRadius: 6, elevation: 5 },
+  times: { alignSelf: 'stretch', flexDirection: 'row', justifyContent: 'space-between' },
+  time: { color: 'rgba(255,255,255,0.6)', fontSize: 12 },
+  ctrls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 4 },
+  sk2: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  sk2T: { color: 'rgba(255,255,255,0.7)', fontSize: 13, fontWeight: '700' },
+  sk: { width: 50, height: 60, alignItems: 'center', justifyContent: 'center' },
+  play: { width: 68, height: 68, borderRadius: 34, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', marginHorizontal: 6, shadowOpacity: 0.7, shadowRadius: 18, elevation: 10 },
+  pills: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 },
+  pill: { paddingVertical: 6, paddingHorizontal: 14, marginVertical: 3, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.1)', marginHorizontal: 4, borderWidth: 1, borderColor: 'rgba(255,255,255,0.16)' },
+  pillOn: { backgroundColor: '#fff' },
+  pillT: { color: 'rgba(255,255,255,0.85)', fontSize: 13, fontWeight: '600' },
+  pillTOn: { color: '#1b1740' },
+  list: { flex: 1 },
+  search: { marginTop: 14, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.1)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', color: '#fff' },
+  empty: { color: 'rgba(255,255,255,0.55)', textAlign: 'center', marginTop: 30, paddingHorizontal: 20 },
+  row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, paddingHorizontal: 12, marginVertical: 4, borderRadius: 18, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.08)' },
+  thumb: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  thumbT: { color: 'rgba(255,255,255,0.9)', fontSize: 20 },
+  rowMid: { flex: 1, marginLeft: 12 },
+  rowT: { color: 'rgba(255,255,255,0.88)', fontSize: 16 },
+  rowSub: { color: 'rgba(255,255,255,0.45)', fontSize: 12, marginTop: 1 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', maxWidth: '100%', marginTop: 4 },
+  heart: { color: 'rgba(255,255,255,0.6)', fontSize: 24, marginLeft: 10 },
+  heartSm: { color: 'rgba(255,255,255,0.4)', fontSize: 20, marginLeft: 10 },
+  listPills: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 8, marginBottom: 6 },
+  rowTOn: { color: '#fff', fontWeight: '700' },
+  eq: { flexDirection: 'row', alignItems: 'flex-end', height: 16, marginLeft: 8 },
+  eqBar: { width: 3, height: 16, borderRadius: 2, backgroundColor: '#fff', marginHorizontal: 1 },
+  hint: { color: 'rgba(255,255,255,0.35)', fontSize: 11, textAlign: 'center', paddingBottom: 8 },
+  statsSheet: { borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: '#17133d', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', overflow: 'hidden' },
+  stKick: { color: 'rgba(255,255,255,0.5)', fontSize: 12, letterSpacing: 1, marginTop: 10 },
+  stBig: { fontSize: 46, fontWeight: '800', marginTop: 2 },
+  stSince: { color: 'rgba(255,255,255,0.6)', fontSize: 13, marginTop: 2 },
+  stEmpty: { color: 'rgba(255,255,255,0.55)', marginTop: 24, marginBottom: 12 },
+  updBack: { flex: 1, backgroundColor: 'rgba(0,0,0,0.62)', alignItems: 'center', justifyContent: 'center', padding: 26 },
+  updKick: { color: 'rgba(255,255,255,0.5)', fontSize: 11, letterSpacing: 1.6, fontWeight: '700' },
+  updTitle: { color: '#fff', fontSize: 24, fontWeight: '800', marginTop: 6 },
+  updVer: { fontSize: 14, fontWeight: '700', marginTop: 6 },
+  updNotes: { color: 'rgba(255,255,255,0.75)', fontSize: 13, lineHeight: 19 },
+  updTrack: { height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.16)', overflow: 'hidden' },
+  updFill: { height: 6, borderRadius: 3 },
+  updStatus: { color: 'rgba(255,255,255,0.7)', fontSize: 13, marginTop: 8 },
+  updBtn: { flex: 1, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
+  updGhost: { backgroundColor: 'rgba(255,255,255,0.12)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)' },
+  updGhostT: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  updGoT: { color: '#1b1740', fontSize: 15, fontWeight: '800' },
+  stSecRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 22, marginBottom: 8 },
+  stAll: { fontSize: 13, fontWeight: '700' },
+  stSec: { color: 'rgba(255,255,255,0.5)', fontSize: 12, letterSpacing: 1, marginTop: 22, marginBottom: 8 },
+  tiles: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 18 },
+  tile: { width: '48%', paddingVertical: 12, paddingHorizontal: 14, marginBottom: 10, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
+  tileV: { color: '#fff', fontSize: 20, fontWeight: '800' },
+  tileL: { color: 'rgba(255,255,255,0.55)', fontSize: 12, marginTop: 2 },
+  chart: { flexDirection: 'row', justifyContent: 'space-between' },
+  chartCol: { flex: 1, alignItems: 'center' },
+  chartBarWrap: { height: 74, justifyContent: 'flex-end' },
+  chartBar: { width: 22, borderRadius: 6 },
+  chartL: { color: 'rgba(255,255,255,0.55)', fontSize: 12, marginTop: 6 },
+  chartV: { color: 'rgba(255,255,255,0.4)', fontSize: 10, marginTop: 1, height: 12 },
+  rank: { flexDirection: 'row', alignItems: 'center', paddingVertical: 7 },
+  rankN: { color: 'rgba(255,255,255,0.4)', fontSize: 15, fontWeight: '700', width: 24 },
+  rankT: { color: 'rgba(255,255,255,0.9)', fontSize: 15 },
+  rankSub: { color: 'rgba(255,255,255,0.45)', fontSize: 12, marginTop: 1 },
+  rankR: { color: 'rgba(255,255,255,0.65)', fontSize: 12, marginLeft: 10 },
+});
+
+/* ---------- show errors on screen instead of crashing ---------- */
+class Boundary extends React.Component {
+  state = { err: null };
+  static getDerivedStateFromError(err) { return { err }; }
+  render() { return this.state.err ? <ErrView text={String(this.state.err.stack || this.state.err)} /> : this.props.children; }
+}
+const ErrView = ({ text }) => (
+  <View style={{ flex: 1, backgroundColor: '#1a0b0b', paddingTop: 50, padding: 16 }}>
+    <Text style={{ color: '#ff8a8a', fontSize: 18, fontWeight: '700' }}>Something went wrong</Text>
+    <Text style={{ color: '#ccc', marginVertical: 8 }}>Please screenshot this and send it over.</Text>
+    <ScrollView><Text selectable style={{ color: '#fff', fontSize: 12 }}>{text}</Text></ScrollView>
+  </View>
+);
+export default function App() {
+  const [err, setErr] = useState(null);
+  const [fontsLoaded, fontError] = useFonts({ 'Montserrat-ExtraBoldItalic': require('./assets/fonts/Montserrat-ExtraBoldItalic.ttf') });
+  useEffect(() => {
+    if (global.ErrorUtils) global.ErrorUtils.setGlobalHandler((e) => setErr(String((e && e.stack) || e)));
+  }, []);
+  if (!err && !fontsLoaded && !fontError) return <View style={{ flex: 1, backgroundColor: '#0a0920' }} />;
+  return err ? <ErrView text={err} /> : <Boundary><Player /></Boundary>;
+}

@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "MP3 Nano",
+    "slug": "mp3-nano",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0f0c29",
+    "android": {
+      "package": "com.mp3player.app",
+      "permissions": [
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.WAKE_LOCK",
+        "android.permission.VIBRATE",
+        "android.permission.REQUEST_INSTALL_PACKAGES"
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-fg.png",
+        "backgroundImage": "./assets/adaptive-bg.png",
+        "backgroundColor": "#0a0920"
+      },
+      "versionCode": 10000
+    },
+    "icon": "./assets/icon.png"
+  }
+}
