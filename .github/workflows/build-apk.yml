@@ -1,0 +1,92 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      # Every push to main/master gets its own version (major.minor from app.json + the run number),
+      # and a pushed tag like v1.2.0 uses that exact version. The app reports this version, and the
+      # in-app updater compares it with the release tag. versionCode is derived so installs go upward.
+      - name: Work out version
+        id: ver
+        if: github.event_name != 'pull_request'
+        run: |
+          BASE=$(node -p "require('./app.json').expo.version")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="${BASE%.*}.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          VER="$VER" node -e "
+          const fs = require('fs');
+          const a = JSON.parse(fs.readFileSync('app.json'));
+          const v = process.env.VER;
+          const p = v.split('.').map(n => parseInt(n) || 0);
+          a.expo.version = v;
+          a.expo.android.versionCode = p[0] * 1000000 + p[1] * 10000 + p[2];
+          fs.writeFileSync('app.json', JSON.stringify(a, null, 2));
+          "
+          echo "Building version $VER"
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Generate native Android project
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('package.json') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Build release APK
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp3player-apk
+          path: android/app/build/outputs/apk/release/*.apk
+
+      - name: Name the APK
+        if: github.event_name != 'pull_request'
+        run: cp "$(ls android/app/build/outputs/apk/release/*.apk | head -1)" "MP3-Nano-v${{ steps.ver.outputs.version }}.apk"
+
+      - name: Publish GitHub release with the APK
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: MP3 Nano v${{ steps.ver.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          files: MP3-Nano-v${{ steps.ver.outputs.version }}.apk
+          generate_release_notes: true
+          make_latest: true
