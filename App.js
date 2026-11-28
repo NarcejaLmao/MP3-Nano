@@ -9,8 +9,9 @@ import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import TrackPlayer, { Capability, AppKilledPlaybackBehavior, RepeatMode, State, Event, useActiveTrack, usePlaybackState, useProgress, useTrackPlayerEvents } from 'react-native-track-player';
 import * as DocumentPicker from 'expo-document-picker';
-import { load as loadStats, summarize, resetStats, fmtDur } from './stats';
+import { load as loadStats, summarize, resetStats, fmtDur, exportStats, importStats } from './stats';
 import { dedupeTracks, makeKey, makeSeen } from './dedupe';
+import { buildBackup, parseBackup, applyBackup } from './backup';
 
 const PAL = [['#ff6a88', '#ff99ac'], ['#5ee7df', '#b490ca'], ['#f6d365', '#fda085'], ['#667eea', '#764ba2'], ['#43e97b', '#38f9d7'], ['#fa709a', '#fee140']];
 const pal = (name = '') => PAL[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % PAL.length];
@@ -849,6 +850,65 @@ function Player() {
   };
   const removeFolder = (f) => { setFolders((p) => p.filter((x) => x.uri !== f.uri)); setMsg(`Stopped syncing "${f.name}" (songs kept)`); setTimeout(() => setMsg(''), 2500); };
 
+  /* ----- backup & restore (playlists, favorites, listening stats, preferences) ----- */
+  const doExport = async () => {
+    try {
+      const SAF = FileSystem.StorageAccessFramework;
+      const perm = await SAF.requestDirectoryPermissionsAsync();
+      if (!perm.granted) return;
+      const c = st.current;
+      const stats = await exportStats();
+      const b = buildBackup({ tracks: c.tracks, playlists: c.playlists, prefs: { repeat: c.repeat, rate: c.rate, autoSync: c.autoSync, az: c.az }, stats, appVersion: CURRENT });
+      const d = new Date();
+      const p2 = (n) => String(n).padStart(2, '0');
+      const name = `mp3-nano-backup-${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}`;
+      const uri = await SAF.createFileAsync(perm.directoryUri, name, 'application/json');
+      await FileSystem.writeAsStringAsync(uri, JSON.stringify(b, null, 2));
+      Alert.alert('Backup saved', `${name}.json was saved to the folder you picked.\n\n${b.playlists.length} playlists, ${b.favorites.length} favorites and your listening stats are in it.`);
+    } catch (e) { flash("Couldn't save the backup"); }
+  };
+  const exportBackup = () => {
+    setSettings(false);
+    Alert.alert('Export backup', 'Saves your playlists, favorites, listening stats and preferences to a file. Your songs are not included.\n\nPick a folder to save it in. Android doesn\'t let apps use the top-level Downloads folder, so choose another one, such as Documents or a new folder.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Choose folder', onPress: () => setTimeout(doExport, 300) },
+    ]);
+  };
+  const doRestore = async () => {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
+      if (res.canceled || !res.assets || !res.assets[0]) return;
+      const uri = res.assets[0].uri;
+      let text = '';
+      try { text = await FileSystem.readAsStringAsync(uri); } finally { FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {}); }
+      const parsed = parseBackup(text);
+      if (!parsed.ok) { Alert.alert("Can't restore", parsed.error); return; }
+      const b = parsed.backup;
+      const pre = applyBackup(b, st.current.tracks);
+      const when = b.exportedAt ? new Date(b.exportedAt).toLocaleDateString() : 'an unknown date';
+      const lines = [`Backup from ${when}: ${pre.playlistCount} playlists, ${pre.favCount} favorites${b.stats ? ' and listening stats' : ''}.`, 'This replaces your current playlists, favorites, listening stats and preferences.'];
+      if (pre.missingSongs) lines.push(`${pre.missingSongs} ${pre.missingSongs === 1 ? 'song' : 'songs'} in the backup ${pre.missingSongs === 1 ? "isn't" : "aren't"} in your library and will be skipped. Add your songs first, then restore again to include them.`);
+      Alert.alert('Restore backup?', lines.join('\n\n'), [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Restore', style: 'destructive', onPress: async () => {
+          try {
+            const r = applyBackup(b, st.current.tracks); // recomputed so it matches the library as it is now
+            setTracks((p) => p.map((x) => ((!!x.fav) === r.favUris.has(x.uri) ? x : { ...x, fav: r.favUris.has(x.uri) })));
+            setPlaylists(r.playlists);
+            setGroup(null);
+            if (r.prefs.repeat) setRepeat(r.prefs.repeat);
+            if (r.prefs.rate) setRate(r.prefs.rate);
+            if (r.prefs.autoSync !== undefined) setAutoSync(r.prefs.autoSync);
+            if (r.prefs.az !== undefined) setAz(r.prefs.az);
+            if (r.stats) await importStats(r.stats);
+            flash('Backup restored');
+          } catch (e) { flash("Couldn't restore the backup"); }
+        } },
+      ]);
+    } catch (e) { flash("Couldn't read that file"); }
+  };
+  const restoreBackup = () => { setSettings(false); setTimeout(doRestore, 300); };
+
   const clearAll = () => Alert.alert('Remove all songs?', 'This deletes every song from this app. Your original files are not touched.', [
     { text: 'Cancel', style: 'cancel' },
     { text: 'Remove all', style: 'destructive', onPress: async () => {
@@ -1169,6 +1229,10 @@ function Player() {
 
                 <Text style={s.setSec}>STATS</Text>
                 <SRow label="Listening stats" value="›" onPress={() => { setSettings(false); setTimeout(() => setStatsOpen(true), 300); }} />
+
+                <Text style={s.setSec}>BACKUP</Text>
+                <SRow label="Export backup" value="›" onPress={exportBackup} />
+                <SRow label="Restore from backup" value="›" onPress={restoreBackup} />
 
                 <Text style={s.setSec}>ABOUT</Text>
                 <SRow label="Check for updates" value={updMsg || '›'} onPress={checkNow} />

@@ -145,6 +145,22 @@ export const resetStats = async () => {
   save(true);
 };
 
+// Backup / restore: a copy of all the numbers, and a way to replace them with a restored copy.
+export const exportStats = async () => {
+  await load();
+  flush();
+  return JSON.parse(JSON.stringify(data));
+};
+
+export const importStats = async (d) => {
+  await load();
+  data = { ...fresh(), ...d, days: d.days || {}, tracks: d.tracks || {} };
+  newSess();
+  dirty = true;
+  notify();
+  await save(true);
+};
+
 const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 
 // Everything the stats screen shows, worked out from the saved data.

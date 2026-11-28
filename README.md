@@ -15,7 +15,19 @@ Built with [Expo](https://expo.dev) (React Native) and [react-native-track-playe
 - **Playback controls**: shuffle, repeat (off / all / one), playback speed (0.75x to 2x) and a sleep timer (15, 30 or 60 minutes).
 - **Resume where you left off**: remembers the last song and position, even after the app is closed.
 - **Listening stats**: time listened per day and per song, counted only while audio is actually playing.
+- **Backup and restore**: export playlists, favorites, listening stats and preferences to a file, and restore them later or on a new phone (Settings > Backup).
 - **In-app updates**: checks this repository's GitHub releases and can download and install a newer APK.
+
+## Backup and restore
+
+Settings > **Backup** has two options:
+
+- **Export backup** saves a `mp3-nano-backup-<date>.json` file to a folder you choose. It contains your playlists, favorites, listening stats and preferences (repeat mode, speed, sort order, folder auto-add). Your songs are **not** included, and neither are your saved folders, since Android folder permissions can't be carried to another install.
+- **Restore from backup** loads such a file and replaces your current playlists, favorites, stats and preferences.
+
+Songs are matched by file name and size, so on a new phone add your music first (pick the files or folders again), then restore. Anything in the backup that refers to a song you don't have is skipped, and the app tells you how many; restore again after adding them to pick those up.
+
+Android doesn't let apps save into the top-level Downloads folder, so choose another folder such as Documents.
 
 ## Download
 
@@ -79,6 +91,7 @@ The repository is set in one place, `REPO` in [`updater.js`](updater.js). If you
 | `resume.js` | Saves and restores the last song and position |
 | `stats.js` | Listening statistics |
 | `dedupe.js` | Duplicate detection for imports, and cleanup of the saved library |
+| `backup.js` | Builds, validates and applies backup files |
 | `updater.js` | GitHub release check, APK download and install |
 | `app.json` | Expo config (name, package ID, permissions, icons) |
 | `.github/workflows/` | APK build workflows |
