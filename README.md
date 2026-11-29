@@ -1,8 +1,8 @@
 # 🎵 MP3 Nano 🎵
 
-A lightweight, offline MP3 player for Android with a dark glass-style UI. Add songs or whole folders from your phone, and play them with background playback, lock-screen controls, playlists, favorites and listening stats. No account, no ads, no internet needed to listen.
+A lightweight, offline MP3 player for Android and Linux (aarch64) with a dark glass-style UI. Add songs or whole folders from your phone, and play them with background playback, lock-screen controls, playlists, favorites and listening stats. No account, no ads, no internet needed to listen.
 
-Built with [Expo](https://expo.dev) (React Native) and [react-native-track-player](https://github.com/doublesymmetry/react-native-track-player).
+Built with [Expo](https://expo.dev) (React Native) and [react-native-track-player](https://github.com/doublesymmetry/react-native-track-player). The Linux app is the same React Native UI exported for the web and shown in [Electron](https://www.electronjs.org), with an audio engine, file access and dialogs of its own (see [Linux desktop app](#linux-desktop-app)).
 
 ## Features
 
@@ -17,7 +17,7 @@ Built with [Expo](https://expo.dev) (React Native) and [react-native-track-playe
 - **Resume where you left off**: remembers the last song and position, even after the app is closed.
 - **Listening stats**: time listened per day and per song, counted only while audio is actually playing. A song only ever has one entry: duplicates (same title and artist, e.g. after removing and re-adding it) are merged automatically. Songs with no artist tag are never merged, since a shared title alone ("Intro", "Track 01") doesn't mean it's the same song.
 - **Backup and restore**: automatic rotating backups (optionally to a folder that survives uninstalling), export to a file, merge or replace restore with a built-in undo, and playlists that fill themselves in as you re-add songs (Settings > Backup).
-- **In-app updates**: checks this repository's GitHub releases and can download and install a newer APK.
+- **In-app updates**: checks this repository's GitHub releases and can download and install a newer APK (Android) or AppImage / tar.gz (Linux).
 
 ## Backup and restore
 
@@ -47,17 +47,34 @@ Android doesn't let apps save into the top-level Downloads folder, so choose ano
 
 ## Download
 
-Grab the latest APK from the [Releases page](https://github.com/NarcejaLmao/MP3-Nano/releases), then open it on your phone to install. Android will ask you to allow installs from your browser or file manager the first time.
+Grab the latest build from the [Releases page](https://github.com/NarcejaLmao/MP3-Nano/releases).
 
-Requires Android; iOS is not supported.
+| Platform | File | How to use it |
+| --- | --- | --- |
+| Android | `MP3-Nano-v<version>.apk` | Open it on your phone to install. Android will ask you to allow installs from your browser or file manager the first time. |
+| Linux aarch64 (arm64) | `MP3-Nano-v<version>-linux-aarch64.AppImage` | `chmod +x` it and run it. No installation. |
+| Linux aarch64 (arm64) | `MP3-Nano-v<version>-linux-aarch64.tar.gz` | Extract it and run `./mp3-nano` inside the folder. |
+
+iOS is not supported. For Linux on x86_64 see [Building the Linux app](#building-the-linux-app).
+
+## Linux desktop app
+
+The desktop app has the same screens and features as the Android app. What differs:
+
+- **Adding music**: *Add songs* opens a normal file dialog and *Add folder* a folder dialog. Songs are copied into the app's own storage (on filesystems that support it the copy is instant and uses no extra space), exactly as on Android. Saved folders are re-scanned automatically.
+- **Playback**: uses the system's audio through Chromium (MP3, AAC/M4A, FLAC, WAV, Ogg Vorbis and Opus play; WMA does not). It shows up in your desktop's media controls (MPRIS) and responds to media keys, and keeps playing when the window is minimised.
+- **Long-press** is a click and hold with the mouse.
+- **Backups and settings** work the same way; the "backup folder" is any folder you pick. Your data is stored in `~/.config/mp3-nano`.
+- **Updates**: when started as an AppImage the app replaces itself with the new AppImage (restart it afterwards). From a tar.gz it saves the new tar.gz to your Downloads folder.
+- **Sandbox**: AppImages and extracted tar.gz files can't carry the setuid helper Chromium's sandbox needs, so the launcher starts the app with Chromium's sandbox off unless that helper is installed. The app only loads its own interface, your music and the two web services it uses (GitHub for updates, LRCLIB for lyrics).
 
 ## Building from source
 
 ### Requirements
 
 - Node.js 20
-- JDK 17
-- Android SDK (for local builds)
+- JDK 17 and the Android SDK (for local Android builds)
+- Linux with `tar` (for the desktop build)
 
 ### Run in development
 
@@ -80,20 +97,39 @@ cd android
 
 The APK is written to `android/app/build/outputs/apk/release/`.
 
+### Run the Linux app in development
+
+```bash
+npm install
+npm run desktop     # exports the UI to dist-web/ and starts Electron
+```
+
+### Building the Linux app
+
+```bash
+npm install
+npm run desktop:dist                      # aarch64 (arm64)
+MP3NANO_ARCH=x64 npm run desktop:dist     # x86_64
+```
+
+This writes `release/MP3-Nano-v<version>-linux-<aarch64|x86_64>.AppImage` and `.tar.gz`. It can build for aarch64 on an x86_64 machine; nothing in the build runs the target program. Use `node desktop/build.js --skip-web` to reuse an earlier `dist-web/` export.
+
 ## Building with GitHub Actions
 
-Both workflows are manual. Open the **Actions** tab, pick a workflow and press **Run workflow**.
+Both workflows are manual. Open the **Actions** tab, pick a workflow and press **Run workflow**. Each one builds the Android **APK** and the Linux aarch64 **AppImage** and **tar.gz**, in separate jobs that run side by side.
 
 | Workflow | What it does |
 | --- | --- |
-| **Build & Release APK** (`build-apk.yml`) | Asks you to enter a version (e.g. `1.2.0`), builds the APK and publishes it as a GitHub release tagged `v1.2.0`. The in-app updater picks this up. |
-| **Build APK (no release)** (`build-apk-no-release.yml`) | Builds the APK and uploads it as a downloadable artifact on the run page. Nothing is published. Good for testing. |
+| **Build & Release (APK, AppImage, tar.gz)** (`build-apk.yml`) | Asks you to enter a version (e.g. `1.2.0`), builds all three files and publishes them together as a GitHub release tagged `v1.2.0`. The in-app updaters pick this up. |
+| **Build APK, AppImage, tar.gz (no release)** (`build-apk-no-release.yml`) | Builds the same three files and uploads them as downloadable artifacts on the run page (one for Android, one for Linux). Nothing is published. Good for testing. |
 
-For the release workflow you type the version when you run it. It must look like `1.2.0` (a leading `v` is fine), and the run fails if that tag already exists. Use a higher version than the last release: the Android `versionCode` is derived from it, so a lower one won't install over the previous build. The no-release workflow takes its version from the `major.minor` in `app.json` plus the run number.
+You type the version when you run either workflow. It must look like `1.2.0` (a leading `v` is fine), and the release workflow fails if that tag already exists. The version is written into `app.json` and `package.json` by [`scripts/set-version.js`](scripts/set-version.js), so the APK and the Linux builds report the same version. Use a higher version than the last release: the Android `versionCode` is derived from it, so a lower one won't install over the previous build.
+
+The Linux build runs on the normal x86_64 runner and cross-builds for arm64, so no arm64 runner is needed.
 
 ## How the updater works
 
-On request, the app asks the GitHub API for this repo's releases and picks the highest-versioned, non-draft, non-prerelease release that has an `.apk` attached. If that version is newer than the installed one, it offers to download the APK and hand it to Android's package installer. If the API is unavailable or rate limited, it falls back to reading the public release page.
+On request, the app asks the GitHub API for this repo's releases and picks the highest-versioned, non-draft, non-prerelease release that has a file for this device attached: the `.apk` on Android, the `-linux-aarch64.AppImage` (or `-linux-aarch64.tar.gz` when not running as an AppImage) on Linux. If that version is newer than the installed one, it offers to download it: on Android it hands the APK to the package installer, on Linux it replaces the running AppImage or saves the tar.gz to Downloads. If the API is unavailable or rate limited, it falls back to reading the public release page.
 
 The repository is set in one place, `REPO` in [`updater.js`](updater.js). If you fork the project, change it there.
 
@@ -111,11 +147,18 @@ The repository is set in one place, `REPO` in [`updater.js`](updater.js). If you
 | `dedupe.js` | Duplicate detection for imports, and cleanup of the saved library |
 | `backup.js` | Builds, validates (checksum), matches and applies backup files; merge/replace and pending items |
 | `autobackup.js` | Automatic snapshots inside the app and in a chosen folder, plus the pre-restore safety copy |
-| `updater.js` | GitHub release check, APK download and install |
-| `app.json` | Expo config (name, package ID, permissions, icons) |
-| `.github/workflows/` | APK build workflows |
+| `updater.js` | GitHub release check, then APK install (Android) or AppImage / tar.gz update (Linux) |
+| `alert.js`, `appstate.js` | Alerts and app-visibility events: React Native's on Android, native dialogs and window visibility on desktop (`*.web.js`) |
+| `desktopInit.js` | Desktop only: routes internet requests through the Electron main process |
+| `metro.config.js` | Swaps the four Android-only modules for the desktop versions in the web/Electron build |
+| `desktop/main.js`, `desktop/preload.js` | Electron shell: window, file access, dialogs, network, self-update |
+| `desktop/shims/` | Desktop versions of `react-native-track-player` (HTML audio + media keys), `expo-file-system`, `expo-document-picker` and `expo-intent-launcher` |
+| `desktop/build.js`, `electron-builder.config.js`, `desktop/afterPack.js` | Builds the AppImage and tar.gz |
+| `scripts/set-version.js` | Writes a release version into `app.json` and `package.json` |
+| `app.json` | Expo config (name, package ID, permissions, icons, web export) |
+| `.github/workflows/` | Build workflows (APK, AppImage, tar.gz) |
 
-## Permissions
+## Permissions (Android)
 
 | Permission | Why |
 | --- | --- |

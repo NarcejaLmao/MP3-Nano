@@ -1,6 +1,8 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, TouchableOpacity, FlatList, StyleSheet, SafeAreaView, Platform, Animated, Easing, PanResponder, Alert, TextInput, ScrollView, Image, Modal, Pressable, Vibration, Linking, AppState, Switch, useWindowDimensions, PermissionsAndroid, StatusBar as RNStatusBar } from 'react-native';
+import { View, Text, TouchableOpacity, FlatList, StyleSheet, SafeAreaView, Platform, Animated, Easing, PanResponder, TextInput, ScrollView, Image, Modal, Pressable, Vibration, Linking, Switch, useWindowDimensions, PermissionsAndroid, StatusBar as RNStatusBar } from 'react-native';
 import * as FileSystem from 'expo-file-system';
+import { Alert } from './alert'; // native alert on Android, native dialog on desktop
+import { AppState } from './appstate'; // React Native's on Android, window visibility on desktop
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
 import { saveResume, readResume, suspendResume, restorePosition } from './resume';
@@ -283,6 +285,7 @@ const DIR = FileSystem.documentDirectory + 'music/';
 const STORE = FileSystem.documentDirectory + 'library.json';
 const PENDING = FileSystem.documentDirectory + 'pending-restore.json';
 const PENDING_MAX_AGE = 60 * 24 * 3600 * 1000;
+const FOLDER_NOTE = Platform.OS === 'web' ? '' : "\n\nAndroid doesn't let apps use the top-level Downloads folder, so choose another one, such as Documents or a new folder.";
 const RATES = [0.75, 1, 1.25, 1.5, 2];
 const SLEEPS = [0, 15, 30, 60];
 const LYR_RETRY = 30 * 24 * 3600 * 1000; // a song with no lyrics online is looked up again after this long
@@ -424,12 +427,13 @@ const UpdateModal = ({ upd, accent, onClose }) => {
   const [phase, setPhase] = useState('idle'); // idle | downloading | done | error
   const [pr, setPr] = useState(0);
   const [err, setErr] = useState('');
-  useEffect(() => { setPhase('idle'); setPr(0); setErr(''); }, [upd && upd.version]);
+  const [res, setRes] = useState(null);
+  useEffect(() => { setPhase('idle'); setPr(0); setErr(''); setRes(null); }, [upd && upd.version]);
   if (!upd) return null;
   const busy = phase === 'downloading';
   const go = async () => {
     setPhase('downloading'); setErr(''); setPr(0);
-    try { await downloadAndInstall(upd, (p) => setPr(Math.round(p * 100) / 100)); setPhase('done'); }
+    try { setRes(await downloadAndInstall(upd, (p) => setPr(Math.round(p * 100) / 100))); setPhase('done'); }
     catch (e) { setErr(String((e && e.message) || e)); setPhase('error'); }
   };
   const notes = String(upd.notes || '').replace(/\r/g, '').replace(/^ {0,3}[#>]+ ?/gm, '').replace(/[*`]/g, '').trim().slice(0, 700);
@@ -446,7 +450,7 @@ const UpdateModal = ({ upd, accent, onClose }) => {
             <View style={{ marginTop: 18 }}>
               <View style={s.updTrack}><View style={[s.updFill, { width: `${Math.round(pr * 100)}%`, backgroundColor: accent }]} /></View>
               <Text style={s.updStatus}>
-                {phase === 'downloading' ? `Downloading…  ${Math.round(pr * 100)}%` : phase === 'done' ? 'Installer opened — tap Install to finish.' : `Couldn’t update: ${err}`}
+                {phase === 'downloading' ? `Downloading…  ${Math.round(pr * 100)}%` : phase === 'done' ? (Platform.OS !== 'web' ? 'Installer opened — tap Install to finish.' : res && res.mode === 'replaced' ? 'Updated. Close and reopen MP3 Nano to use the new version.' : `Saved to ${res && res.path ? res.path : 'your Downloads folder'}. Extract it to update.`) : `Couldn’t update: ${err}`}
               </Text>
             </View>
           )}
@@ -886,7 +890,7 @@ function Player() {
     try {
       const u = await checkForUpdate();
       if (u.available) { setUpdMsg(''); setSettings(false); setTimeout(() => setUpd(u), 300); }
-      else setUpdMsg(u.none ? (u.status === 404 ? `GitHub can't see ${REPO} (private or wrong name?)` : 'No releases yet') : u.version && !u.url ? 'No APK attached' : 'Up to date ✓');
+      else setUpdMsg(u.none ? (u.status === 404 ? `GitHub can't see ${REPO} (private or wrong name?)` : 'No releases yet') : u.version && !u.url ? (Platform.OS === 'web' ? 'No Linux build attached' : 'No APK attached') : 'Up to date ✓');
     } catch (e) { setUpdMsg(e && e.message ? `Check failed: ${e.message}` : 'Check failed'); }
   };
   const sleepTimer = useRef(null);
@@ -1260,7 +1264,7 @@ function Player() {
     }
     if (!added.length) {
       // tell a failed import (e.g. the phone is out of space) apart from "everything was already in the library"
-      if (!silent) { setMsg(failed ? `Couldn't import ${plural(failed, 'song')}. Is the phone out of space?` : 'Nothing new was added'); setTimeout(() => setMsg(''), failed ? 4000 : 2500); }
+      if (!silent) { setMsg(failed ? `Couldn't import ${plural(failed, 'song')}. Is the ${Platform.OS === 'web' ? 'disk' : 'phone'} out of space?` : 'Nothing new was added'); setTimeout(() => setMsg(''), failed ? 4000 : 2500); }
       return 0;
     }
     if (silent) { setMsg(`Added ${added.length} new ${added.length === 1 ? 'song' : 'songs'} from your folders`); setTimeout(() => setMsg(''), 3000); }
@@ -1436,7 +1440,7 @@ function Player() {
   };
   const exportBackup = () => {
     setSettings(false);
-    Alert.alert('Export backup', 'Saves your playlists, favorites, listening stats and preferences to a file. Your songs are not included.\n\nPick a folder to save it in. Android doesn\'t let apps use the top-level Downloads folder, so choose another one, such as Documents or a new folder.\n\nTip: Settings > Backup > Automatic backups can do this for you.', [
+    Alert.alert('Export backup', 'Saves your playlists, favorites, listening stats and preferences to a file. Your songs are not included.\n\nPick a folder to save it in.' + FOLDER_NOTE + '\n\nTip: Settings > Backup > Automatic backups can do this for you.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Choose folder', onPress: () => setTimeout(doExport, 300) },
     ]);
@@ -1514,7 +1518,7 @@ function Player() {
     else if (r.error) flash(r.error);
     else flash(r.folder ? 'Backed up, and saved to your folder' : 'Backed up inside the app');
   };
-  const chooseBackupFolder = () => Alert.alert('Backup folder', 'Pick a folder and the app will keep its latest backups there automatically. Unlike the copies inside the app, they survive uninstalling, so this is the one to use for a new phone.\n\nAndroid doesn\'t let apps use the top-level Downloads folder, so choose another one, such as Documents or a new folder.', [
+  const chooseBackupFolder = () => Alert.alert('Backup folder', 'Pick a folder and the app will keep its latest backups there automatically. Unlike the copies inside the app, they survive uninstalling, so this is the one to use for ' + (Platform.OS === 'web' ? 'a new computer' : 'a new phone') + '.' + FOLDER_NOTE, [
     { text: 'Cancel', style: 'cancel' },
     { text: 'Choose folder', onPress: async () => {
       try {
@@ -1627,7 +1631,7 @@ function Player() {
       ];
       if (ab.folderName) items.push({ label: 'Stop saving to folder', onPress: stopBackupFolder });
       sheet.list.slice(0, 10).forEach((x) => items.push({ label: x.label, value: x.kind === 'pre' ? 'Before restore' : 'Auto', onPress: () => restoreSnapshot(x) }));
-      const sub = ab.error || (ab.lastAt ? `Last backup ${whenLabel(ab.lastAt)}${ab.folderName ? ' · folder on' : ' · phone only'}` : 'Tap a backup below to restore it');
+      const sub = ab.error || (ab.lastAt ? `Last backup ${whenLabel(ab.lastAt)}${ab.folderName ? ' · folder on' : (Platform.OS === 'web' ? ' · this computer only' : ' · phone only')}` : 'Tap a backup below to restore it');
       return { title: 'Automatic backups', sub, items };
     }
     if (sheet.type === 'playlist') {
@@ -2091,5 +2095,14 @@ export default function App() {
     if (global.ErrorUtils) global.ErrorUtils.setGlobalHandler((e) => setErr(String((e && e.stack) || e)));
   }, []);
   if (!err && !fontsLoaded && !fontError) return <View style={{ flex: 1, backgroundColor: '#0a0920' }} />;
-  return err ? <ErrView text={err} /> : <Boundary><Player /></Boundary>;
+  if (err) return <ErrView text={err} />;
+  if (Platform.OS === 'web') {
+    // the layout is phone-shaped: keep it a centred column when the desktop window is wide
+    return (
+      <View style={{ flex: 1, backgroundColor: '#0a0920', alignItems: 'center' }}>
+        <View style={{ flex: 1, width: '100%', maxWidth: 560 }}><Boundary><Player /></Boundary></View>
+      </View>
+    );
+  }
+  return <Boundary><Player /></Boundary>;
 }

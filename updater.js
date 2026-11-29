@@ -1,13 +1,23 @@
 import * as FileSystem from 'expo-file-system';
 import * as IntentLauncher from 'expo-intent-launcher';
 import Constants from 'expo-constants';
+import { Platform } from 'react-native';
 
-// In-app updater: looks at the newest GitHub release, and if it has an .apk and a higher
-// version than the installed app, offers to download it and hand it to the package installer.
+// In-app updater: looks at the newest GitHub release, and if it has a build for this device and a higher
+// version than the installed app, offers to download it.
+//   Android: the .apk, handed to the package installer.
+//   Linux desktop: the AppImage (replaces the running AppImage in place) or, when not running as an AppImage,
+//   the .tar.gz (saved to Downloads). The build matching this machine's architecture (aarch64, x86_64) is used.
 
 export const REPO = 'NarcejaLmao/MP3-Nano';
 export const RELEASES_URL = `https://github.com/${REPO}/releases`;
-export const CURRENT = (Constants.expoConfig && Constants.expoConfig.version) || (Constants.manifest && Constants.manifest.version) || "0.0.0";
+const D = Platform.OS === 'web' && typeof window !== 'undefined' && window.desktop ? window.desktop : null;
+export const CURRENT = (D && D.info && D.info.version) || (Constants.expoConfig && Constants.expoConfig.version) || (Constants.manifest && Constants.manifest.version) || "0.0.0";
+
+// Which release file is the right one for this device?
+const WANTED = D
+  ? new RegExp(`${String(D.info.archLabel || 'aarch64').replace(/[^\w]/g, '')}\\.${D.info.appImage ? 'AppImage' : 'tar\\.gz'}$`, 'i')
+  : /\.apk$/i;
 
 const parse = (v) => String(v || '').replace(/^[^\d]*/, '').split(/[.\-+]/).slice(0, 3).map((x) => parseInt(x, 10) || 0);
 export const isNewer = (a, b) => {
@@ -22,7 +32,7 @@ const timed = async (url, opts = {}, ms = 12000) => {
   try { return await fetch(url, { ...opts, signal: ctl.signal }); } finally { clearTimeout(timer); }
 };
 
-// Primary path: the GitHub API. Picks the highest-version, non-draft, non-prerelease release that has an .apk.
+// Primary path: the GitHub API. Picks the highest-version, non-draft, non-prerelease release that has a build for this device.
 async function viaApi() {
   const r = await timed(`https://api.github.com/repos/${REPO}/releases?per_page=30`, { headers: { Accept: 'application/vnd.github+json', 'Cache-Control': 'no-cache' } });
   if (!r.ok) return { status: r.status };
@@ -30,7 +40,7 @@ async function viaApi() {
   let best = null;
   for (const j of Array.isArray(list) ? list : []) {
     if (j.draft || j.prerelease) continue;
-    const apk = (j.assets || []).find((a) => /\.apk$/i.test(a.name) && (!a.state || a.state === 'uploaded'));
+    const apk = (j.assets || []).find((a) => WANTED.test(a.name) && (!a.state || a.state === 'uploaded'));
     if (!apk) continue;
     const version = String(j.tag_name || j.name || '');
     if (!best || isNewer(version, best.version)) best = { j, apk, version };
@@ -49,9 +59,9 @@ async function viaWeb() {
   const tag = decodeURIComponent(m[1]);
   const h = await timed(`https://github.com/${REPO}/releases/expanded_assets/${encodeURIComponent(tag)}`);
   const html = h.ok ? await h.text() : '';
-  const a = html.match(/href="([^"]+\/releases\/download\/[^"]+\.apk)"/i);
-  if (!a) return { status: 200, version: tag };
-  const href = a[1].replace(/&amp;/g, '&');
+  const links = [...html.matchAll(/href="([^"]+\/releases\/download\/[^"]+)"/gi)].map((m) => m[1].replace(/&amp;/g, '&'));
+  const href = links.find((l) => { let n = l.split('?')[0].split('/').pop() || ''; try { n = decodeURIComponent(n); } catch (e) { /* keep as is */ } return WANTED.test(n); });
+  if (!href) return { status: 200, version: tag };
   const url = href.startsWith('http') ? href : 'https://github.com' + href;
   return { status: 200, rel: { version: tag, notes: '', page: r.url, url, size: 0, name: decodeURIComponent(url.split('/').pop()) } };
 }
@@ -69,8 +79,18 @@ export async function checkForUpdate() {
   return { available: false, none: !!res.empty, version: res.version || '' };
 }
 
-// Downloads the APK into the cache folder, then opens it in Android's package installer.
+// Android: downloads the APK into the cache folder, then opens it in the package installer.
+// Desktop: the main process downloads it and either replaces the running AppImage or saves it to Downloads
+// (resolves { mode: 'replaced' | 'saved', path }).
 export async function downloadAndInstall(update, onProgress) {
+  if (D) {
+    const off = D.update.onProgress((p) => { if (onProgress) onProgress(p); });
+    try {
+      const res = await D.update.install({ url: update.url, name: update.name, size: update.size });
+      if (onProgress) onProgress(1);
+      return res;
+    } finally { off(); }
+  }
   const dest = FileSystem.cacheDirectory + 'MP3Nano-update.apk';
   await FileSystem.deleteAsync(dest, { idempotent: true });
   const dl = FileSystem.createDownloadResumable(update.url, dest, {}, (p) => {

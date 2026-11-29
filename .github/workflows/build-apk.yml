@@ -1,4 +1,4 @@
-name: Build & Release APK
+name: Build & Release (APK, AppImage, tar.gz)
 
 on:
   workflow_dispatch:
@@ -9,29 +9,19 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
+  # The version is typed in when the workflow is run (no automatic numbering). The Android app and the Linux app both
+  # report this version, and the in-app updater compares it with the release tag. The Android versionCode is derived
+  # from it so installs go upward, so use a higher version than the last release.
+  version:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # full history + tags, needed to list the commits since the last release
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-
-      # The version is typed in when the workflow is run (no automatic numbering). The app reports
-      # this version, and the in-app updater compares it with the release tag. versionCode is
-      # derived from it so installs go upward, so use a higher version than the last release.
       - name: Check version
         id: ver
         env:
@@ -48,22 +38,25 @@ jobs:
             exit 1
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
-          VER="$VER" node -e "
-          const fs = require('fs');
-          const a = JSON.parse(fs.readFileSync('app.json'));
-          const v = process.env.VER;
-          const p = v.split('.').map(n => parseInt(n) || 0);
-          a.expo.version = v;
-          a.expo.android.versionCode = p[0] * 1000000 + p[1] * 10000 + p[2];
-          fs.writeFileSync('app.json', JSON.stringify(a, null, 2));
-          "
           echo "Building version $VER"
 
-      - name: Install dependencies
-        run: npm install
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1' # the desktop tooling is installed with everything else, but not needed here
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Generate native Android project
-        run: npx expo prebuild --platform android --no-install
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -74,18 +67,91 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('package.json') }}
           restore-keys: gradle-${{ runner.os }}-
 
+      - name: Set version
+        run: node scripts/set-version.js "${{ needs.version.outputs.version }}"
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Generate native Android project
+        run: npx expo prebuild --platform android --no-install
+
       - name: Build release APK
         working-directory: android
         run: ./gradlew assembleRelease --no-daemon
 
+      - name: Name the APK
+        run: cp "$(ls android/app/build/outputs/apk/release/*.apk | head -1)" "MP3-Nano-v${{ needs.version.outputs.version }}.apk"
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: mp3player-apk
-          path: android/app/build/outputs/apk/release/*.apk
+          name: release-apk
+          path: MP3-Nano-v${{ needs.version.outputs.version }}.apk
+          if-no-files-found: error
 
-      - name: Name the APK
-        run: cp "$(ls android/app/build/outputs/apk/release/*.apk | head -1)" "MP3-Nano-v${{ steps.ver.outputs.version }}.apk"
+  # Linux aarch64 (arm64): an AppImage and a tar.gz. Built on the standard x86_64 runner; nothing here needs to run
+  # the arm64 program, so no arm64 runner is required.
+  linux-aarch64:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1' # electron-builder downloads the arm64 Electron itself
+      MP3NANO_ARCH: arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Cache Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: electron-${{ runner.os }}-${{ hashFiles('electron-builder.config.js') }}
+          restore-keys: electron-${{ runner.os }}-
+
+      - name: Set version
+        run: node scripts/set-version.js "${{ needs.version.outputs.version }}"
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build AppImage and tar.gz (aarch64)
+        run: npm run desktop:dist
+
+      - name: Upload Linux builds
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-aarch64
+          path: |
+            release/MP3-Nano-v${{ needs.version.outputs.version }}-linux-aarch64.AppImage
+            release/MP3-Nano-v${{ needs.version.outputs.version }}-linux-aarch64.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: [version, android, linux-aarch64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history + tags, needed to list the commits since the last release
+
+      - name: Download builds
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Show what will be released
+        run: ls -lh dist
 
       # Lists every commit since the previous release tag. It becomes the top of the release notes,
       # and GitHub's generated notes (What's Changed / Full Changelog) are added below it.
@@ -108,13 +174,17 @@ jobs:
           } > commits.md
           cat commits.md
 
-      - name: Publish GitHub release with the APK
+      - name: Publish GitHub release with the APK, AppImage and tar.gz
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.ver.outputs.version }}
-          name: MP3 Nano v${{ steps.ver.outputs.version }}
+          tag_name: v${{ needs.version.outputs.version }}
+          name: MP3 Nano v${{ needs.version.outputs.version }}
           target_commitish: ${{ github.sha }}
-          files: MP3-Nano-v${{ steps.ver.outputs.version }}.apk
+          files: |
+            dist/MP3-Nano-v${{ needs.version.outputs.version }}.apk
+            dist/MP3-Nano-v${{ needs.version.outputs.version }}-linux-aarch64.AppImage
+            dist/MP3-Nano-v${{ needs.version.outputs.version }}-linux-aarch64.tar.gz
+          fail_on_unmatched_files: true
           body_path: commits.md
           generate_release_notes: true
           make_latest: true
