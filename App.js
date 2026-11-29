@@ -696,6 +696,7 @@ function Player() {
     } catch (e) { setUpdMsg(e && e.message ? `Check failed: ${e.message}` : 'Check failed'); }
   };
   const sleepTimer = useRef(null);
+  const queueOrder = useRef(null); // uris of the list the queue was built from, in its own order (what turning Shuffle off goes back to)
 
   const lastSaved = useRef(null);
   const lastJson = useRef('');
@@ -737,6 +738,7 @@ function Player() {
     const sh = o.sh !== undefined ? o.sh : st.current.shuffle;
     const first = list.find((x) => x.uri === startUri);
     const q = sh && first ? [first, ...shuffleArr(list.filter((x) => x.uri !== startUri))] : list;
+    queueOrder.current = list.map((x) => x.uri);
     if (!sh && !o.pos) {
       // same list already queued in the same order: just jump to the song instead of rebuilding the whole queue
       try {
@@ -866,7 +868,8 @@ function Player() {
       const ci = await TrackPlayer.getActiveTrackIndex();
       if (ci == null) return;
       const q = await TrackPlayer.getQueue();
-      const order = st.current.tracks.map((x) => x.uri);
+      // un-shuffling restores the order of the list that was queued (A–Z, a playlist, a filtered view), not the library order
+      const order = queueOrder.current || st.current.tracks.map((x) => x.uri);
       const rest = q.slice(ci + 1);
       await TrackPlayer.removeUpcomingTracks();
       await TrackPlayer.add(on ? shuffleArr(rest) : [...rest].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)));
@@ -982,7 +985,7 @@ function Player() {
       else {
         const inQueue = new Set((await TrackPlayer.getQueue()).map((x) => x.id));
         const fresh = added.filter((x) => !inQueue.has(x.uri));
-        if (fresh.length) await TrackPlayer.add(fresh.map(toRn));
+        if (fresh.length) { await TrackPlayer.add(fresh.map(toRn)); if (queueOrder.current) queueOrder.current.push(...fresh.map((x) => x.uri)); }
       }
     } catch (e) {}
     return added.length;
