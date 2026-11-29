@@ -3,7 +3,7 @@ import { View, Text, TouchableOpacity, FlatList, StyleSheet, SafeAreaView, Platf
 import * as FileSystem from 'expo-file-system';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
-import { saveResume, readResume, suspendResume } from './resume';
+import { saveResume, readResume, suspendResume, restorePosition } from './resume';
 import { checkForUpdate, downloadAndInstall, CURRENT, RELEASES_URL, REPO } from './updater';
 import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -829,15 +829,7 @@ function Player() {
       await TrackPlayer.add(q.map(toRn));
       const at = Math.max(0, q.findIndex((x) => x.uri === startUri));
       if (at) await TrackPlayer.skip(at);
-      if (o.pos) {
-        // seeking before the player has loaded the file gets ignored, so wait until it is ready
-        for (let i = 0; i < 30; i++) {
-          const s = (await TrackPlayer.getPlaybackState()).state;
-          if (s === State.Ready || s === State.Paused || s === State.Playing) break;
-          await new Promise((r) => setTimeout(r, 150));
-        }
-        await TrackPlayer.seekTo(o.pos / 1000);
-      }
+      if (o.pos) await restorePosition(startUri, o.pos); // waits for the file to load and checks the seek really landed
       if (o.play) await TrackPlayer.play();
     } finally { suspendResume(false); }
   };
