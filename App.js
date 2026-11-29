@@ -945,6 +945,7 @@ function Player() {
     if (!silent) setMsg('Importing…');
     const seen = makeSeen(st.current.tracks);
     const added = [];
+    let failed = 0;
     for (const a of assets) {
       const key = makeKey(a.name, a.size);
       if (seen.has(key, a.uri)) continue; // already in the library, or twice in this batch
@@ -959,10 +960,16 @@ function Player() {
       } catch (e) {
         // a failed copy can leave a partial file behind that no library entry points to: remove it
         FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+        failed++;
       }
     }
-    if (!added.length) { if (!silent) { setMsg('Nothing new was added'); setTimeout(() => setMsg(''), 2500); } return 0; }
+    if (!added.length) {
+      // tell a failed import (e.g. the phone is out of space) apart from "everything was already in the library"
+      if (!silent) { setMsg(failed ? `Couldn't import ${plural(failed, 'song')}. Is the phone out of space?` : 'Nothing new was added'); setTimeout(() => setMsg(''), failed ? 4000 : 2500); }
+      return 0;
+    }
     if (silent) { setMsg(`Added ${added.length} new ${added.length === 1 ? 'song' : 'songs'} from your folders`); setTimeout(() => setMsg(''), 3000); }
+    else if (failed) { setMsg(`Added ${added.length}, but ${plural(failed, 'song')} couldn't be imported`); setTimeout(() => setMsg(''), 4000); }
     else setMsg('');
     const list = [...st.current.tracks, ...added];
     st.current.tracks = list; // visible to the next queued import straight away
