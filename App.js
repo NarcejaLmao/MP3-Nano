@@ -1162,9 +1162,15 @@ function Player() {
   // together and both add the same song. Each import also checks the library as it is right now.
   const importLock = useRef(Promise.resolve());
   const importSeq = useRef(0);
+  const importing = useRef(0); // imports queued or running; folder auto-sync stays out of the way while this is above 0
+  const lastSyncEnd = useRef(0);
   const importAssets = (assets, silent) => {
-    const run = importLock.current.then(() => doImport(assets, silent), () => doImport(assets, silent));
+    importing.current++;
+    const go = () => doImport(assets, silent);
+    const run = importLock.current.then(go, go);
     importLock.current = run.catch(() => {});
+    const done = () => { importing.current--; lastSyncEnd.current = Date.now(); };
+    run.then(done, done);
     return run;
   };
   const doImport = async (assets, silent) => {
@@ -1181,8 +1187,14 @@ function Player() {
       const uri = `${DIR}${id}.${ext}`;
       try {
         await FileSystem.copyAsync({ from: a.uri, to: uri });
+        // The size Android reported while scanning can be missing or off. The copy's real size is reliable, so the
+        // same song can never be added twice even when the scan-time key did not match.
+        const real = await withTimeout(FileSystem.getInfoAsync(uri), 5000, null);
+        const fp = makeKey(a.name, real && real.size);
+        if (real && real.size && seen.hasFp(fp)) { await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {}); continue; }
+        seen.addFp(fp);
         const m = await readMeta(uri, id);
-        added.push({ key, src: a.uri, uri, name: m.title || a.name.replace(/\.[^.]+$/, ''), artist: m.artist, album: m.album, cover: m.cover, lyrics: m.lyrics, fav: false, metaTried: true, lyrTried: true });
+        added.push({ key, fp, src: a.uri, uri, name: m.title || a.name.replace(/\.[^.]+$/, ''), artist: m.artist, album: m.album, cover: m.cover, lyrics: m.lyrics, fav: false, metaTried: true, lyrTried: true });
       } catch (e) {
         // a failed copy can leave a partial file behind that no library entry points to: remove it
         FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
@@ -1255,14 +1267,15 @@ function Player() {
   // Saved folders: re-scan them and add any new songs automatically.
   const syncFolders = async (force) => {
     const c = st.current;
-    if (syncing.current || !c.folders.length || (!force && c.autoSync === false)) return;
+    if (syncing.current || importing.current > 0 || !c.folders.length || (!force && c.autoSync === false)) return;
+    if (!force && Date.now() - lastSyncEnd.current < 60000) return; // never re-scan right after an import (focus changes, timers)
     syncing.current = true;
     try {
       const skip = new Set([...knownSrc(), ...c.removed]);
       const found = [];
       for (const f of c.folders) await walk(f.uri, found, skip);
       if (found.length) await importAssets(found, true);
-    } catch (e) {} finally { syncing.current = false; }
+    } catch (e) {} finally { syncing.current = false; lastSyncEnd.current = Date.now(); }
   };
   const syncRef = useRef(); syncRef.current = syncFolders;
   useEffect(() => {
@@ -1285,10 +1298,13 @@ function Player() {
       // returning from the folder picker also triggers an automatic sync: hold it off so the same folder isn't scanned twice at once
       const owns = !syncing.current;
       if (owns) syncing.current = true;
-      try { await walk(perm.directoryUri, found, knownSrc(), 0, (n) => setMsg(`Scanning folder… ${n} ${n === 1 ? 'song' : 'songs'} found`)); }
-      finally { if (owns) syncing.current = false; }
-      if (!found.length) { setMsg(`Saved "${name}". New songs added to it will appear automatically`); setTimeout(() => setMsg(''), 3500); return; }
-      await importAssets(found);
+      // keep auto-sync out until this folder is completely imported (it used to start a second scan of the
+      // same folder while the first import was still copying, before any of its songs were saved)
+      try {
+        await walk(perm.directoryUri, found, knownSrc(), 0, (n) => setMsg(`Scanning folder… ${n} ${n === 1 ? 'song' : 'songs'} found`));
+        if (!found.length) { setMsg(`Saved "${name}". New songs added to it will appear automatically`); setTimeout(() => setMsg(''), 3500); return; }
+        await importAssets(found);
+      } finally { if (owns) { syncing.current = false; lastSyncEnd.current = Date.now(); } }
     } catch (e) { setMsg("Couldn't open that folder"); setTimeout(() => setMsg(''), 2500); }
   };
   const removeFolder = (f) => { setFolders((p) => p.filter((x) => x.uri !== f.uri)); setMsg(`Stopped syncing "${f.name}" (songs kept)`); setTimeout(() => setMsg(''), 2500); };
