@@ -481,6 +481,14 @@ const SRow = ({ label, value, onPress, right, danger }) => (
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const fmtDate = (ts) => { const d = new Date(ts); return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`; };
+// Label under a bar of the 7-day chart: '' for no listening, '<1m' under a minute (it used to say '0m' next to a visible bar),
+// and hours as soon as the minutes would round up to 60 (it used to say '60m' but '1.0h' a moment later).
+const dayLabel = (ms) => {
+  if (!ms) return '';
+  if (ms < 60000) return '<1m';
+  const m = Math.round(ms / 60000);
+  return m >= 60 ? (ms / 3600000).toFixed(1) + 'h' : m + 'm';
+};
 const plural = (n, w, pl) => `${n} ${n === 1 ? w : (pl || w + 's')}`;
 
 const BarsIcon = () => (
@@ -574,7 +582,7 @@ const StatsSheet = React.memo(({ visible, onClose, accent, libCount }) => {
                           <View style={[s.chartBar, { height: Math.max(4, (d.ms / max) * 70), backgroundColor: d.today ? accent : 'rgba(255,255,255,0.35)' }]} />
                         </View>
                         <Text style={[s.chartL, d.today && { color: '#fff', fontWeight: '800' }]}>{d.label}</Text>
-                        <Text style={s.chartV}>{d.ms ? (d.ms >= 3600000 ? (d.ms / 3600000).toFixed(1) + 'h' : Math.round(d.ms / 60000) + 'm') : ''}</Text>
+                        <Text style={s.chartV}>{dayLabel(d.ms)}</Text>
                       </View>
                     ))}
                   </View>
