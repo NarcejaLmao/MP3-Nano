@@ -780,9 +780,9 @@ const rootOf = (uri) => {
     return b < 0 ? rest : rest.slice(0, b);
   } catch (e) { return ''; }
 };
-const SongRow = React.memo(({ item, on, eq, accent, plId, onPlay, onMore, onFav }) => (
+const SongRow = React.memo(({ item, on, eq, mv, accent, plId, onPlay, onMore, onFav }) => (
   <Tap onPress={() => onPlay(item.i)} onLongPress={() => onMore(item.i, plId)} activeOpacity={0.6}
-    style={[s.row, on && { backgroundColor: accent + '33', borderColor: accent + '66' }]}>
+    style={[s.row, on && { backgroundColor: accent + '33', borderColor: accent + '66' }, mv && { backgroundColor: accent + '55', borderColor: accent }]}>
     {item.cover ? <Image resizeMethod="resize" fadeDuration={0} source={{ uri: item.cover }} style={s.thumb} /> : <LinearGradient colors={pal(item.name)} style={s.thumb}><Text style={s.thumbT}>♪</Text></LinearGradient>}
     <View style={s.rowMid}>
       <Text style={[s.rowT, on && s.rowTOn]} numberOfLines={1}>{item.name}</Text>
@@ -791,7 +791,7 @@ const SongRow = React.memo(({ item, on, eq, accent, plId, onPlay, onMore, onFav 
     {eq && <Eq />}
     <Tap onPress={() => onFav(item.i)} hitSlop={8}><Pop k={item.fav} from={0.4}><Text style={[s.heartSm, item.fav && { color: accent }]}>{item.fav ? '♥' : '♡'}</Text></Pop></Tap>
   </Tap>
-), (a, b) => a.on === b.on && a.eq === b.eq && a.plId === b.plId && a.onPlay === b.onPlay
+), (a, b) => a.on === b.on && a.eq === b.eq && a.mv === b.mv && a.plId === b.plId && a.onPlay === b.onPlay
   && (a.accent === b.accent || (!b.on && !b.item.fav))
   && (a.item === b.item || (a.item.uri === b.item.uri && a.item.i === b.item.i && a.item.name === b.item.name && a.item.artist === b.item.artist
     && a.item.cover === b.item.cover && a.item.d === b.item.d && a.item.fav === b.item.fav)));
@@ -849,6 +849,7 @@ function Player() {
   const [removed, setRemoved] = useState([]);
   const [playlists, setPlaylists] = useState([]); // [{ id, name, uris: [track uri, ...] }]
   const [sheet, setSheet] = useState(null);       // long-press action sheet (song or playlist)
+  const [moving, setMoving] = useState(null);    // reorder mode: { uri, plId } (plId null = main library order)
   const [picker, setPicker] = useState(null);     // "add to playlist" picker: { uri }
   const [nameDlg, setNameDlg] = useState(null);   // create / rename playlist dialog
   const [nameText, setNameText] = useState('');
@@ -1074,6 +1075,24 @@ function Player() {
     const has = pl.uris.includes(uri);
     setPlaylists((p) => p.map((x) => (x.id === id ? { ...x, uris: has ? x.uris.filter((u) => u !== uri) : [...x.uris, uri] } : x)));
     flash(has ? `Removed from "${pl.name}"` : `Added to "${pl.name}"`);
+  };
+  /* ----- reorder: move one song up / down / to the top / to the bottom ----- */
+  const shiftItem = (arr, key, dir, keyFn) => {
+    const from = arr.findIndex((x) => keyFn(x) === key);
+    if (from < 0) return arr;
+    const to = dir === 'top' ? 0 : dir === 'bottom' ? arr.length - 1 : dir === 'up' ? from - 1 : from + 1;
+    if (to < 0 || to >= arr.length || to === from) return arr;
+    const r = [...arr];
+    const [it] = r.splice(from, 1);
+    r.splice(to, 0, it);
+    return r;
+  };
+  const moveSong = (dir) => {
+    const mv = moving;
+    if (!mv) return;
+    if (mv.plId) setPlaylists((p) => p.map((x) => (x.id === mv.plId ? { ...x, uris: shiftItem(x.uris, mv.uri, dir, (u) => u) } : x)));
+    else setTracks((p) => shiftItem(p, mv.uri, dir, (x) => x.uri));
+    Vibration.vibrate(8);
   };
   const openNewPlaylist = (uri) => { setNameText(''); setNameDlg({ mode: 'new', uri }); };
   const submitName = () => {
@@ -1618,6 +1637,8 @@ function Player() {
       { label: 'Add to playlist', value: '›', onPress: () => setPicker({ uri: t.uri }) },
     ];
     items.push({ label: 'Lyrics', value: '›', onPress: () => setLyricsFor(t) });
+    if (sheet.plId) items.push({ label: 'Reorder', onPress: () => setMoving({ uri: t.uri, plId: sheet.plId }) });
+    else if (tab === 'all' && !group && !q && !az) items.push({ label: 'Reorder', onPress: () => setMoving({ uri: t.uri, plId: null }) });
     if (sheet.plId) items.push({ label: 'Remove from this playlist', onPress: () => toggleInPlaylist(sheet.plId, t.uri) });
     items.push({ label: t.fav ? 'Remove from favorites' : 'Add to favorites', onPress: () => toggleFav(sheet.i) });
     items.push({ label: 'Remove from library', danger: true, onPress: () => remove(sheet.i) });
@@ -1660,9 +1681,11 @@ function Player() {
     <Enter i={ri}>
       {item.isGroup
         ? <GroupRow item={item} gtype={gtype} onOpen={openGroup} onMore={onMoreGroup} />
-        : <SongRow item={item} on={item.i === index} eq={item.i === index && playing && !statsOpen && !lyricsFor} accent={accent} plId={plGroup ? plGroup.id : null} onPlay={onPlay} onMore={onMoreSong} onFav={toggleFav} />}
+        : <SongRow item={item} on={item.i === index} eq={item.i === index && playing && !statsOpen && !lyricsFor} mv={!!moving && moving.uri === item.uri} accent={accent} plId={plGroup ? plGroup.id : null} onPlay={onPlay} onMore={onMoreSong} onFav={toggleFav} />}
     </Enter>
-  ), [gtype, index, playing, statsOpen, lyricsFor, accent, plGroup && plGroup.id]);
+  ), [gtype, index, playing, statsOpen, lyricsFor, accent, plGroup && plGroup.id, moving && moving.uri]);
+  // leaving the list being reordered ends reorder mode
+  useEffect(() => { setMoving(null); }, [tab, group, q, az]);
 
   return (
     <View style={s.root}>
@@ -1682,7 +1705,7 @@ function Player() {
               updateCellsBatchingPeriod={50}
               showsVerticalScrollIndicator={false}
               contentContainerStyle={{ paddingBottom: 24 }}
-              ListFooterComponent={tracks.length > 0 ? <Text style={s.hint}>Long-press a song for more options</Text> : null}
+              ListFooterComponent={tracks.length > 0 ? <Text style={s.hint}>Long-press a song for more options, including reorder</Text> : null}
               ListHeaderComponent={<View>
         <View style={s.header}>
           <View style={{ flexShrink: 1 }}>
@@ -1788,6 +1811,18 @@ function Player() {
               renderItem={renderItem}
             />
         <UpdateModal upd={upd} accent={accent} onClose={() => setUpd(null)} />
+        {moving && (
+          <Glass style={s.mvBar}>
+            <Text style={s.mvT} numberOfLines={1}>Moving: {(tracks.find((x) => x.uri === moving.uri) || {}).name || ''}</Text>
+            <View style={s.mvRow}>
+              <Tap onPress={() => moveSong('top')} style={s.mvBtn}><Text style={s.mvBtnT}>⤒ Top</Text></Tap>
+              <Tap onPress={() => moveSong('up')} style={s.mvBtn}><Text style={s.mvBtnT}>▲ Up</Text></Tap>
+              <Tap onPress={() => moveSong('down')} style={s.mvBtn}><Text style={s.mvBtnT}>▼ Down</Text></Tap>
+              <Tap onPress={() => moveSong('bottom')} style={s.mvBtn}><Text style={s.mvBtnT}>⤓ End</Text></Tap>
+              <Tap onPress={() => setMoving(null)} style={[s.mvBtn, { backgroundColor: accent }]}><Text style={s.mvBtnT}>Done</Text></Tap>
+            </View>
+          </Glass>
+        )}
         <MiniPlayer cur={cur} playing={playing} accent={accent} onToggle={toggle} onPrev={prev} onNext={() => next(false)} onOpen={() => listRef.current && listRef.current.scrollToOffset({ offset: 0, animated: true })} />
       <Modal visible={settings} transparent animationType="slide" onRequestClose={() => setSettings(false)}>
         <Pressable style={s.sheetBack} onPress={() => setSettings(false)}>
@@ -1978,6 +2013,11 @@ const s = StyleSheet.create({
   rowTOn: { color: '#fff', fontWeight: '700' },
   eq: { flexDirection: 'row', alignItems: 'flex-end', height: 16, marginLeft: 8 },
   eqBar: { width: 3, height: 16, borderRadius: 2, backgroundColor: '#fff', marginHorizontal: 1 },
+  mvBar: { marginHorizontal: 12, marginBottom: 6, padding: 10, borderRadius: 18 },
+  mvT: { color: '#fff', fontSize: 13, fontWeight: '600', textAlign: 'center', marginBottom: 8 },
+  mvRow: { flexDirection: 'row', justifyContent: 'space-between' },
+  mvBtn: { flex: 1, marginHorizontal: 3, paddingVertical: 9, borderRadius: 14, alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.14)' },
+  mvBtnT: { color: '#fff', fontSize: 12, fontWeight: '700' },
   hint: { color: 'rgba(255,255,255,0.35)', fontSize: 11, textAlign: 'center', paddingBottom: 8 },
   statsSheet: { borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: '#17133d', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', overflow: 'hidden' },
   stKick: { color: 'rgba(255,255,255,0.5)', fontSize: 12, letterSpacing: 1, marginTop: 10 },
