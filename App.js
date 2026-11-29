@@ -590,6 +590,9 @@ const LyricsSheet = React.memo(({ track, onClose, onFind, auto }) => {
   const scroller = useRef(null);
   const ys = useRef([]);          // top of every line, measured as it lays out
   const holdUntil = useRef(0);    // the person is scrolling by hand: don't pull the view back until this time
+  const curRef = useRef(-1);      // current line, readable from the layout callback
+  const placed = useRef(false);   // the view has been put on the current line at least once for this song
+  curRef.current = cur;
   const winH = useWindowDimensions().height;
   const uri = track && track.uri;
   const lines = useMemo(() => parseLrc(text), [text]);
@@ -597,7 +600,7 @@ const LyricsSheet = React.memo(({ track, onClose, onFind, auto }) => {
   useEffect(() => {
     if (!track) return;
     let on = true;
-    setText(''); setSearched(false); setCur(-1); ys.current = []; setOnline(track.lyrSrc === 'online');
+    setText(''); setSearched(false); setCur(-1); ys.current = []; placed.current = false; setOnline(track.lyrSrc === 'online');
     run.current = async () => {
       setPhase('searching');
       const r = await onFind(track);
@@ -642,7 +645,7 @@ const LyricsSheet = React.memo(({ track, onClose, onFind, auto }) => {
   useEffect(() => {
     if (cur < 0 || Date.now() < holdUntil.current) return;
     const y = ys.current[cur];
-    if (y != null && scroller.current) scroller.current.scrollTo({ y: Math.max(0, y - winH * 0.18), animated: true });
+    if (y != null && scroller.current) { scroller.current.scrollTo({ y: Math.max(0, y - winH * 0.18), animated: placed.current }); placed.current = true; }
   }, [cur]);
 
   const seekTo = async (ms) => {
@@ -671,7 +674,11 @@ const LyricsSheet = React.memo(({ track, onClose, onFind, auto }) => {
               style={{ maxHeight: synced && phase === 'shown' ? winH * 0.7 : Math.min(560, winH * 0.75) }} nestedScrollEnabled bounces overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: synced && phase === 'shown' ? winH * 0.3 : 28 }}>
               {phase === 'shown' ? (synced ? <View>
                 {lines.map((l, i) => (
-                  <Pressable key={i} onPress={() => seekTo(l.t)} onLayout={(e) => { ys.current[i] = e.nativeEvent.layout.y; }}>
+                  <Pressable key={i} onPress={() => seekTo(l.t)} onLayout={(e) => {
+                    ys.current[i] = e.nativeEvent.layout.y;
+                    // opened mid-song: the line was current before it was measured, so put the view on it now (no animation)
+                    if (i === curRef.current && !placed.current && scroller.current) { placed.current = true; scroller.current.scrollTo({ y: Math.max(0, e.nativeEvent.layout.y - winH * 0.18), animated: false }); }
+                  }}>
                     <Text style={[s.lrcLine, i === cur ? s.lrcOn : i < cur ? s.lrcPast : null, !l.text && { opacity: 0.4 }]}>{l.text || '♪'}</Text>
                   </Pressable>
                 ))}
