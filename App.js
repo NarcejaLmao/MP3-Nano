@@ -930,6 +930,8 @@ function Player() {
 
 
   const AUDIO = /\.(mp3|m4a|aac|wav|flac|ogg|oga|opus|wma|amr|mka)$/i;
+  // Files that are certainly not folders. A folder can have a dot in its name ("Vol.10", "Best of.2020"), so "has an extension" alone can't tell.
+  const FILE_EXT = /\.(jpe?g|png|gif|webp|bmp|heic|txt|nfo|log|m3u8?|pls|cue|lrc|pdf|db|ini|json|xml|html?|url|sfv|md5|tmp|zip|rar|7z|mp4|mkv|avi|mov|apk|docx?)$/i;
   const syncing = useRef(false);
 
   // Imports are queued one at a time, so a folder auto-sync and a manual "add" can never run
@@ -1013,7 +1015,7 @@ function Player() {
         const e = { uri: u, name, size: 0 };
         out.push(e); todo.push(e);
         if (onFound) onFound(out.length);
-      } else if (depth < 4 && !/\.\w{2,5}$/.test(name)) {
+      } else if (depth < 4 && !FILE_EXT.test(name)) {
         await walk(u, out, skip, depth + 1, onFound);
       }
     }
