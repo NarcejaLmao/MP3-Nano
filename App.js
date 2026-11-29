@@ -12,6 +12,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { load as loadStats, summarize, resetStats, fmtDur, exportStats, importStats, saveNow as saveStatsNow } from './stats';
 import { writeAtomic, readJson } from './storage';
 import { dedupeTracks, makeKey, makeSeen } from './dedupe';
+import { parseUslt } from './lyrics';
 import { buildBackup, parseBackup, applyBackup, describeBackup, pendingCount } from './backup';
 import { runAuto, setFolder as setBackupFolder, clearFolder as clearBackupFolder, snapshotBeforeRestore, listSnapshots, readSnapshot, getStatus as backupStatus, stamp as backupStamp, whenLabel } from './autobackup';
 
@@ -165,8 +166,9 @@ const txt = (str, enc) => {
   else if (enc === 3) { try { v = decodeURIComponent(escape(str)); } catch (e) {} }
   return v.replace(/\0+$/, '').replace(/\0+/g, ', ').trim();
 };
-const readMeta = async (uri, id) => {
+const readMeta = async (uri, id, opts = {}) => {
   const out = {};
+  let lyr = '';
   try {
     if (typeof atob !== 'function') return out;
     // read the 10-byte header first, then only as much as the tag actually is (usually a few KB, not 3 MB)
@@ -187,7 +189,8 @@ const readMeta = async (uri, id) => {
       if (fid === 'TIT2') out.title = txt(f.slice(1), f.charCodeAt(0));
       else if (fid === 'TPE1') out.artist = txt(f.slice(1), f.charCodeAt(0));
       else if (fid === 'TALB') out.album = txt(f.slice(1), f.charCodeAt(0));
-      else if (fid === 'APIC' && !out.cover) {
+      else if (fid === 'USLT' && !lyr) lyr = parseUslt(f, txt);
+      else if (fid === 'APIC' && !out.cover && !opts.noCover) {
         const enc = f.charCodeAt(0);
         const i = f.indexOf('\0', 1);
         const mime = f.slice(1, i);
@@ -203,6 +206,7 @@ const readMeta = async (uri, id) => {
       }
       p = st0 + size;
     }
+    if (lyr) { const lu = `${DIR}${id}.lyr`; await FileSystem.writeAsStringAsync(lu, lyr); out.lyrics = lu; }
   } catch (e) {}
   return out;
 };
@@ -573,6 +577,43 @@ const StatsSheet = React.memo(({ visible, onClose, accent, libCount }) => {
   );
 });
 
+// Lyrics read from the song's own tags (saved as a small text file next to the song when it was added).
+const LyricsSheet = React.memo(({ track, onClose }) => {
+  const [text, setText] = useState(null); // null = loading, '' = nothing to show
+  const winH = useWindowDimensions().height;
+  const path = track && track.lyrics;
+  useEffect(() => {
+    if (!track) return;
+    let on = true;
+    setText(null);
+    if (!path) { setText(''); return; }
+    FileSystem.readAsStringAsync(path).then((t) => { if (on) setText(t || ''); }, () => { if (on) setText(''); });
+    return () => { on = false; };
+  }, [path]);
+  if (!track) return null;
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+      <View style={s.sheetBack}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        <View style={s.sheet}>
+          <Glass intensity={70} style={{ borderTopLeftRadius: 26, borderTopRightRadius: 26, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, overflow: 'hidden' }}>
+            <View style={s.sheetHead}>
+              <View style={{ flex: 1, paddingRight: 12 }}>
+                <Text style={s.sheetT} numberOfLines={1}>{track.name}</Text>
+                {!!track.artist && <Text style={s.rowSub} numberOfLines={1}>{track.artist}</Text>}
+              </View>
+              <Tap onPress={onClose} hitSlop={10}><Text style={s.back}>Done</Text></Tap>
+            </View>
+            <ScrollView style={{ maxHeight: Math.min(560, winH * 0.75) }} nestedScrollEnabled bounces overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: 28 }}>
+              {text === null ? <Text style={s.stEmpty}>Loading…</Text> : text ? <Text style={s.lyrics} selectable>{text}</Text> : <Text style={s.stEmpty}>No lyrics found in this song.</Text>}
+            </ScrollView>
+          </Glass>
+        </View>
+      </View>
+    </Modal>
+  );
+});
+
 // Bottom sheet of actions. Each action closes the sheet first, then runs (so any follow-up modal opens cleanly).
 const ActionSheet = ({ data, onClose }) => !data ? null : (
   <Modal visible transparent animationType="slide" onRequestClose={onClose}>
@@ -658,6 +699,8 @@ function Player() {
   const [group, setGroup] = useState(null);
   const [settings, setSettings] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
+  const [lyricsFor, setLyricsFor] = useState(null); // the song whose lyrics are open
+  const closeLyrics = useCallback(() => setLyricsFor(null), []);
   const closeStats = useCallback(() => setStatsOpen(false), []);
   const [autoSync, setAutoSync] = useState(true);
   const [folders, setFolders] = useState([]);
@@ -718,16 +761,20 @@ function Player() {
         const q = await TrackPlayer.getQueue();
         for (let i = 0; i < q.length; i++) {
           const pt = cur[q[i].id];
-          if (pt) await TrackPlayer.updateMetadataForTrack(i, { title: pt.name, artist: pt.artist || 'Unknown artist', album: pt.album, artwork: pt.cover });
+          if (pt && pt.name !== undefined) await TrackPlayer.updateMetadataForTrack(i, { title: pt.name, artist: pt.artist || 'Unknown artist', album: pt.album, artwork: pt.cover });
         }
       } catch (e) {}
     };
     let n = 0;
     for (const x of list) {
-      if (x.metaTried) continue;
+      if (x.metaTried && x.lyrTried) continue;
       const id = x.uri.split('/').pop().replace(/\.[^.]+$/, '');
-      const m = await readMeta(x.uri, id);
-      patches[x.uri] = { metaTried: true, name: m.title || x.name, artist: m.artist || x.artist, album: m.album || x.album, cover: m.cover || x.cover };
+      // songs whose tags were read by an older version only get a one-time look for lyrics; their title, artist and cover stay as they are
+      const had = !!x.metaTried;
+      const m = await readMeta(x.uri, id, { noCover: had });
+      patches[x.uri] = had
+        ? { lyrTried: true, ...(m.lyrics ? { lyrics: m.lyrics } : {}) }
+        : { metaTried: true, lyrTried: true, name: m.title || x.name, artist: m.artist || x.artist, album: m.album || x.album, cover: m.cover || x.cover, ...(m.lyrics ? { lyrics: m.lyrics } : {}) };
       await new Promise((r) => setTimeout(r, 40)); // breathe: keep the UI responsive while tags are read
       if (++n % 25 === 0) await flushPatches();
     }
@@ -794,7 +841,7 @@ function Player() {
         const dd = dedupeTracks(present);
         const ok = dd.tracks;
         const mapU = (u) => (u && dd.uriMap[u]) || u;
-        dd.dropped.forEach((t) => { FileSystem.deleteAsync(t.uri, { idempotent: true }).catch(() => {}); if (t.cover && !ok.some((x) => x.cover === t.cover)) FileSystem.deleteAsync(t.cover, { idempotent: true }).catch(() => {}); });
+        dd.dropped.forEach((t) => { FileSystem.deleteAsync(t.uri, { idempotent: true }).catch(() => {}); if (t.cover && !ok.some((x) => x.cover === t.cover)) FileSystem.deleteAsync(t.cover, { idempotent: true }).catch(() => {}); if (t.lyrics) FileSystem.deleteAsync(t.lyrics, { idempotent: true }).catch(() => {}); });
         setTracks(ok); setShuffle(!!d.shuffle); setRepeat(d.repeat || 'off'); setRate(d.rate || 1); setFolders(d.folders || []); setRemoved(d.removed || []);
         { const have = new Set(ok.map((x) => x.uri)); setPlaylists((d.playlists || []).map((pl) => ({ ...pl, uris: [...new Set((pl.uris || []).map(mapU))].filter((u) => have.has(u)) }))); }
         setAutoSync(d.autoSync !== false); setAz(!!d.az);
@@ -961,7 +1008,7 @@ function Player() {
       try {
         await FileSystem.copyAsync({ from: a.uri, to: uri });
         const m = await readMeta(uri, id);
-        added.push({ key, src: a.uri, uri, name: m.title || a.name.replace(/\.[^.]+$/, ''), artist: m.artist, album: m.album, cover: m.cover, fav: false, metaTried: true });
+        added.push({ key, src: a.uri, uri, name: m.title || a.name.replace(/\.[^.]+$/, ''), artist: m.artist, album: m.album, cover: m.cover, lyrics: m.lyrics, fav: false, metaTried: true, lyrTried: true });
       } catch (e) {
         // a failed copy can leave a partial file behind that no library entry points to: remove it
         FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
@@ -1240,7 +1287,7 @@ function Player() {
     { text: 'Remove all', style: 'destructive', onPress: async () => {
       const list = st.current.tracks;
       try { await TrackPlayer.reset(); } catch (e) {}
-      list.forEach((t) => { FileSystem.deleteAsync(t.uri, { idempotent: true }).catch(() => {}); if (t.cover) FileSystem.deleteAsync(t.cover, { idempotent: true }).catch(() => {}); });
+      list.forEach((t) => { FileSystem.deleteAsync(t.uri, { idempotent: true }).catch(() => {}); if (t.cover) FileSystem.deleteAsync(t.cover, { idempotent: true }).catch(() => {}); if (t.lyrics) FileSystem.deleteAsync(t.lyrics, { idempotent: true }).catch(() => {}); });
       setRemoved((p) => [...new Set([...p, ...list.map((t) => t.src).filter(Boolean)])]);
       setPlaylists((p) => p.map((pl) => ({ ...pl, uris: [] })));
       setTracks([]); setGroup(null); setSettings(false);
@@ -1262,6 +1309,7 @@ function Player() {
       if (t.src) setRemoved((p) => (p.includes(t.src) ? p : [...p, t.src]));
       FileSystem.deleteAsync(t.uri, { idempotent: true }).catch(() => {});
       if (t.cover) FileSystem.deleteAsync(t.cover, { idempotent: true }).catch(() => {});
+      if (t.lyrics) FileSystem.deleteAsync(t.lyrics, { idempotent: true }).catch(() => {});
       setTracks((p) => p.filter((x) => x.uri !== t.uri));
       setPlaylists((p) => p.map((pl) => ({ ...pl, uris: pl.uris.filter((u) => u !== t.uri) })));
     } },
@@ -1333,6 +1381,7 @@ function Player() {
       { label: 'Play next', onPress: () => playNext(sheet.i) },
       { label: 'Add to playlist', value: '›', onPress: () => setPicker({ uri: t.uri }) },
     ];
+    if (t.lyrics) items.push({ label: 'Lyrics', value: '›', onPress: () => setLyricsFor(t) });
     if (sheet.plId) items.push({ label: 'Remove from this playlist', onPress: () => toggleInPlaylist(sheet.plId, t.uri) });
     items.push({ label: t.fav ? 'Remove from favorites' : 'Add to favorites', onPress: () => toggleFav(sheet.i) });
     items.push({ label: 'Remove from library', danger: true, onPress: () => remove(sheet.i) });
@@ -1366,7 +1415,7 @@ function Player() {
       if (finished) { rot.setValue(0); if (st.current.playing) spin(); }
     });
   });
-  useEffect(() => { if (playing && !statsOpen) spin(); else rot.stopAnimation(); }, [playing, statsOpen]);
+  useEffect(() => { if (playing && !statsOpen && !lyricsFor) spin(); else rot.stopAnimation(); }, [playing, statsOpen, lyricsFor]);
 
   const spinDeg = rot.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
   const enterStyle = { opacity: enter, transform: [{ translateY: enter.interpolate({ inputRange: [0, 1], outputRange: [28, 0] }) }] };
@@ -1375,15 +1424,15 @@ function Player() {
     <Enter i={ri}>
       {item.isGroup
         ? <GroupRow item={item} gtype={gtype} onOpen={openGroup} onMore={onMoreGroup} />
-        : <SongRow item={item} on={item.i === index} eq={item.i === index && playing && !statsOpen} accent={accent} plId={plGroup ? plGroup.id : null} onPlay={onPlay} onMore={onMoreSong} onFav={toggleFav} />}
+        : <SongRow item={item} on={item.i === index} eq={item.i === index && playing && !statsOpen && !lyricsFor} accent={accent} plId={plGroup ? plGroup.id : null} onPlay={onPlay} onMore={onMoreSong} onFav={toggleFav} />}
     </Enter>
-  ), [gtype, index, playing, statsOpen, accent, plGroup && plGroup.id]);
+  ), [gtype, index, playing, statsOpen, lyricsFor, accent, plGroup && plGroup.id]);
 
   return (
     <View style={s.root}>
       <StatusBar style="light" />
       <LinearGradient colors={['#0a0920', '#15113a', '#0a0920']} style={StyleSheet.absoluteFill} />
-      {layers.map((l) => <BgLayer key={l.k} colors={l.colors} op={l.op} paused={statsOpen} />)}
+      {layers.map((l) => <BgLayer key={l.k} colors={l.colors} op={l.op} paused={statsOpen || !!lyricsFor} />)}
       {USE_BLUR && <BlurView pointerEvents="none" intensity={80} tint="dark" experimentalBlurMethod="dimezisBlurView" style={StyleSheet.absoluteFill} />}
 
       <SafeAreaView style={s.safe}>
@@ -1460,6 +1509,7 @@ function Player() {
               <Pill on={repeat !== 'off'} label={repeat === 'one' ? 'Repeat 1' : repeat === 'all' ? 'Repeat all' : 'Repeat'} onPress={() => setRepeat(repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off')} />
               <Pill on={rate !== 1} label={`${rate}x`} onPress={cycleRate} />
               <Pill on={sleep > 0} label={sleep ? `Sleep ${sleep}m` : 'Sleep'} onPress={cycleSleep} />
+              {cur && cur.lyrics ? <Pill on={false} label="Lyrics" onPress={() => setLyricsFor(cur)} /> : null}
             </View>
           </Glass>
         </Animated.View>
@@ -1575,6 +1625,7 @@ function Player() {
         </Pressable>
       </Modal>
       <StatsSheet visible={statsOpen} onClose={closeStats} accent={accent} libCount={tracks.length} />
+      <LyricsSheet track={lyricsFor} onClose={closeLyrics} />
       <Modal visible={menu} transparent animationType="fade" onRequestClose={() => setMenu(false)}>
         <Pressable style={{ flex: 1 }} onPress={() => setMenu(false)}>
           <View style={s.menu}>
@@ -1685,6 +1736,7 @@ const s = StyleSheet.create({
   stKick: { color: 'rgba(255,255,255,0.5)', fontSize: 12, letterSpacing: 1, marginTop: 10 },
   stBig: { fontSize: 46, fontWeight: '800', marginTop: 2 },
   stSince: { color: 'rgba(255,255,255,0.6)', fontSize: 13, marginTop: 2 },
+  lyrics: { color: 'rgba(255,255,255,0.92)', fontSize: 17, lineHeight: 28, marginTop: 8 },
   stEmpty: { color: 'rgba(255,255,255,0.55)', marginTop: 24, marginBottom: 12 },
   updBack: { flex: 1, backgroundColor: 'rgba(0,0,0,0.62)', alignItems: 'center', justifyContent: 'center', padding: 26 },
   updKick: { color: 'rgba(255,255,255,0.5)', fontSize: 11, letterSpacing: 1.6, fontWeight: '700' },

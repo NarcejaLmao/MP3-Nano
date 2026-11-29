@@ -13,6 +13,7 @@ Built with [Expo](https://expo.dev) (React Native) and [react-native-track-playe
 - **Browse your way**: tabs for All, Favorites, Albums, Artists and Playlists, with search and optional A–Z sorting.
 - **Playlists**: create, rename and delete playlists. Long-press a song to add it to a playlist, play it next, or favorite it.
 - **Playback controls**: shuffle, repeat (off / all / one), playback speed (0.75x to 2x) and a sleep timer (15, 30 or 60 minutes).
+- **Lyrics**: songs with lyrics embedded in their tags get a **Lyrics** button on the player (and in the long-press menu). Songs added before this version are checked once in the background.
 - **Resume where you left off**: remembers the last song and position, even after the app is closed.
 - **Listening stats**: time listened per day and per song, counted only while audio is actually playing. A song only ever has one entry: duplicates (same title and artist, e.g. after removing and re-adding it) are merged automatically.
 - **Backup and restore**: automatic rotating backups (optionally to a folder that survives uninstalling), export to a file, merge or replace restore with a built-in undo, and playlists that fill themselves in as you re-add songs (Settings > Backup).
@@ -106,6 +107,7 @@ The repository is set in one place, `REPO` in [`updater.js`](updater.js). If you
 | `resume.js` | Saves and restores the last song and position |
 | `stats.js` | Listening statistics |
 | `statsmerge.js` | Keeps one stats entry per song (same title + artist), merging duplicates |
+| `lyrics.js` | Reads embedded lyrics (ID3 `USLT` frames) |
 | `dedupe.js` | Duplicate detection for imports, and cleanup of the saved library |
 | `backup.js` | Builds, validates (checksum), matches and applies backup files; merge/replace and pending items |
 | `autobackup.js` | Automatic snapshots inside the app and in a chosen folder, plus the pre-restore safety copy |
