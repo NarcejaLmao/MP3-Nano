@@ -513,7 +513,7 @@ const RankRow = ({ n, title, sub, right }) => (
 );
 
 // Memoised so the player's twice-a-second re-renders don't touch it; numbers refresh every few seconds.
-const StatsSheet = React.memo(({ visible, onClose, accent, libCount }) => {
+const StatsSheet = React.memo(({ visible, onClose, accent, libUris }) => {
   const [S, setS] = useState(null);
   const [full, setFull] = useState(null); // 'songs' | 'artists' | null
   const sc = useRef(null);
@@ -570,7 +570,7 @@ const StatsSheet = React.memo(({ visible, onClose, accent, libCount }) => {
                     <Tile v={fmtDur(S.avgDay)} l="Daily average" />
                     <Tile v={plural(S.streak, 'day')} l="Listening streak" />
                     <Tile v={fmtDur(S.bestDay)} l="Best day" />
-                    <Tile v={`${S.uniqueSongs}${libCount ? ` / ${libCount}` : ''}`} l="Songs played" />
+                    <Tile v={`${libUris.size ? S.allSongs.filter((t) => libUris.has(t.id)).length : S.uniqueSongs}${libUris.size ? ` / ${libUris.size}` : ''}`} l="Songs played" />
                     <Tile v={S.plays ? fmtDur(S.totalMs / S.plays) : '–'} l="Avg per play" />
                   </View>
 
@@ -1563,6 +1563,8 @@ function Player() {
   ]);
 
   const cur = tracks[index];
+  // songs currently in the library: "Songs played" must not count history of songs that were removed (it could read "12 / 10")
+  const libUris = useMemo(() => new Set(tracks.map((x) => x.uri)), [tracks]);
   const dq = useDeferredValue(query); // typing stays instant; the list catches up right behind it
   const q = dq.trim().toLowerCase();
   const gtype = tab === 'albums' ? 'album' : 'artist';
@@ -1914,7 +1916,7 @@ function Player() {
           </Pressable>
         </Pressable>
       </Modal>
-      <StatsSheet visible={statsOpen} onClose={closeStats} accent={accent} libCount={tracks.length} />
+      <StatsSheet visible={statsOpen} onClose={closeStats} accent={accent} libUris={libUris} />
       <LyricsSheet track={lyricsFor} onClose={closeLyrics} onFind={lookupLyrics} auto={onlineLyrics} />
       <Modal visible={menu} transparent animationType="fade" onRequestClose={() => setMenu(false)}>
         <Pressable style={{ flex: 1 }} onPress={() => setMenu(false)}>
