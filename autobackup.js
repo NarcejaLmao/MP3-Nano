@@ -64,10 +64,14 @@ async function prune(prefix, keep) {
   } catch (e) { /* best effort */ }
 }
 
+// Two backups in the same minute get the same name, and Android turns the second into "<name> (1).json". Compared with the
+// extension still on, "." sorts after " " and that newer copy would count as the older one and be deleted first.
+const base = (n) => n.replace(/\.json$/i, '');
+
 async function pruneFolder(dirUri) {
   try {
     const files = await SAF.readDirectoryAsync(dirUri);
-    const mine = files.map((u) => ({ u, n: decodeURIComponent(u).split(/[\/:]/).pop() })).filter((x) => AUTO_RE.test(x.n)).sort((a, b) => (a.n < b.n ? 1 : -1));
+    const mine = files.map((u) => ({ u, n: decodeURIComponent(u).split(/[\/:]/).pop() })).filter((x) => AUTO_RE.test(x.n)).sort((a, b) => (base(a.n) < base(b.n) ? 1 : -1)); // newest first
     for (const x of mine.slice(KEEP_FOLDER)) await FileSystem.deleteAsync(x.u, { idempotent: true });
   } catch (e) { /* best effort */ }
 }
