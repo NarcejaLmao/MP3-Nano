@@ -273,7 +273,9 @@ export function applyBackup(backup, tracks, opts = {}) {
     const songs = {};
     for (const id of pendFav) if (meta[id]) songs[id] = meta[id];
     for (const pl of pendPl) for (const id of pl.songs) if (meta[id]) songs[id] = meta[id];
-    pending = { app: 'mp3-nano', format: FORMAT, kind: 'pending', createdAt: Date.now(), songs, favorites: [...new Set(pendFav)], playlists: pendPl };
+    // a pending record being filled in keeps its original age, otherwise every partial fill would restart the 60-day clock
+    const born = backup.kind === 'pending' && num(backup.createdAt) ? num(backup.createdAt) : Date.now();
+    pending = { app: 'mp3-nano', format: FORMAT, kind: 'pending', createdAt: born, songs, favorites: [...new Set(pendFav)], playlists: pendPl };
   }
 
   return {
