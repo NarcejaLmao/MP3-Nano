@@ -15,7 +15,7 @@ Built with [Expo](https://expo.dev) (React Native) and [react-native-track-playe
 - **Playback controls**: shuffle, repeat (off / all / one), playback speed (0.75x to 2x) and a sleep timer (15, 30 or 60 minutes).
 - **Lyrics**: a **Lyrics** button on the player (and in the long-press menu) shows lyrics embedded in the song's tags. Songs without any are looked up online by title and artist on [LRCLIB](https://lrclib.net), a free public lyrics database, in the background and on demand. Only the title and artist (plus album and length when known) are sent, and only for songs with no embedded lyrics. Turn it off in Settings > Find missing lyrics online. Songs added before this version are checked once.
 - **Resume where you left off**: remembers the last song and position, even after the app is closed.
-- **Listening stats**: time listened per day and per song, counted only while audio is actually playing. A song only ever has one entry: duplicates (same title and artist, e.g. after removing and re-adding it) are merged automatically.
+- **Listening stats**: time listened per day and per song, counted only while audio is actually playing. A song only ever has one entry: duplicates (same title and artist, e.g. after removing and re-adding it) are merged automatically. Songs with no artist tag are never merged, since a shared title alone ("Intro", "Track 01") doesn't mean it's the same song.
 - **Backup and restore**: automatic rotating backups (optionally to a folder that survives uninstalling), export to a file, merge or replace restore with a built-in undo, and playlists that fill themselves in as you re-add songs (Settings > Backup).
 - **In-app updates**: checks this repository's GitHub releases and can download and install a newer APK.
 

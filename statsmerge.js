@@ -4,14 +4,15 @@
 // under several ids: it was removed and added again, restored on another install, or the library held two
 // copies. A song's identity here is its title + artist (case-insensitive). Entries with the same identity
 // are collapsed into one: listening time and play counts are added together, the most recently played
-// entry keeps its id and display details. Entries without a real title ("Unknown") are never merged,
-// since they could be different songs.
+// entry keeps its id and display details. Entries without a real title ("Unknown") or without an artist
+// are never merged, since they could be different songs (two untagged "Intro" files from different albums
+// would otherwise be counted as one song, with their time and plays added together).
 
 import { normKey } from './dedupe';
 
 export const identity = (t) => {
   const n = normKey(t && t.name), a = normKey(t && t.artist);
-  return !n || n === 'unknown' ? '' : `${n}|${a}`;
+  return !n || n === 'unknown' || !a ? '' : `${n}|${a}`;
 };
 
 const n0 = (v) => (typeof v === 'number' && isFinite(v) ? v : 0);
