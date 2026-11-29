@@ -173,8 +173,12 @@ export async function findLyricsOnline(info, opts = {}) {
   if (hit) return hit;
 
   // 2. looser search: title + first artist, then one free-text query
+  // Try the full artist name first: "Earth, Wind & Fire" or "Simon & Garfunkel" are one artist, and cutting them down to
+  // "Earth" / "Simon" finds nothing. The first-artist form follows for real collaborations ("A feat. B").
   const pa = primaryArtist(artist) || artist;
-  for (const params of [{ track_name: name, artist_name: pa }, { q: `${pa} ${name}` }]) {
+  const tries = [{ track_name: name, artist_name: artist }, { q: `${artist} ${name}` }];
+  if (pa !== artist) tries.push({ track_name: name, artist_name: pa }, { q: `${pa} ${name}` });
+  for (const params of tries) {
     const r = await call('/search', params);
     if (!r.ok) return { status: 'error' };
     const u = use(bestMatch(r.data, q));
