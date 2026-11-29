@@ -717,7 +717,39 @@ const ActionSheet = ({ data, onClose }) => !data ? null : (
 );
 
 /* ---------- list rows: memoised, so a tick or a favourite toggle only re-renders the rows that changed ---------- */
-const keyOf = (x) => (x.isGroup ? 'g:' + x.gkey : x.uri);
+const keyOf = (x) => (x.isGroup ? 'g:' + (x.fkey != null ? x.fkey : x.gkey) : x.uri);
+
+/* ---------- folders: where each song came from ---------- */
+// A song imported from a folder remembers its source URI (content://…/tree/<root>/document/<root>/<sub>/<file>).
+// The folder is the part of the document path before the file name. Songs added one by one (no folder path) get ''.
+const dirOf = (src) => {
+  try {
+    const d = decodeURIComponent(String(src || ''));
+    const m = d.indexOf('/document/');
+    if (m < 0) return '';
+    const doc = d.slice(m + 10);
+    const i = doc.lastIndexOf('/');
+    return i < 0 ? '' : doc.slice(0, i);
+  } catch (e) { return ''; }
+};
+// "primary:Music/Rock/Live" -> { name: 'Live', path: 'Music/Rock' }
+const dirLabel = (dir) => {
+  if (!dir) return { name: 'Individual files', path: '' };
+  const parts = dir.replace(/^[^/:]*:/, '').split('/').filter(Boolean);
+  const name = parts.pop() || 'Storage';
+  return { name, path: parts.join('/') };
+};
+// the tree root of a saved folder, in the same form dirOf uses ("primary:Music")
+const rootOf = (uri) => {
+  try {
+    const d = decodeURIComponent(String(uri || ''));
+    const a = d.indexOf('/tree/');
+    if (a < 0) return '';
+    const rest = d.slice(a + 6);
+    const b = rest.indexOf('/document/');
+    return b < 0 ? rest : rest.slice(0, b);
+  } catch (e) { return ''; }
+};
 const SongRow = React.memo(({ item, on, eq, accent, plId, onPlay, onMore, onFav }) => (
   <Tap onPress={() => onPlay(item.i)} onLongPress={() => onMore(item.i, plId)} activeOpacity={0.6}
     style={[s.row, on && { backgroundColor: accent + '33', borderColor: accent + '66' }]}>
@@ -736,8 +768,8 @@ const SongRow = React.memo(({ item, on, eq, accent, plId, onPlay, onMore, onFav 
 
 const GroupRow = React.memo(({ item, gtype, onOpen, onMore }) => {
   const count = `${item.count} ${item.count === 1 ? 'song' : 'songs'}`;
-  const sub = item.isPlaylist ? count : gtype === 'album' ? [item.artists.size > 1 ? 'Various artists' : [...item.artists][0], count].filter(Boolean).join('  ·  ') : count;
-  const icon = item.isPlaylist ? '≡' : gtype === 'album' ? '◉' : '☺';
+  const sub = item.isFolder ? [item.path, count, item.synced ? 'Synced' : ''].filter(Boolean).join('  ·  ') : item.isPlaylist ? count : gtype === 'album' ? [item.artists.size > 1 ? 'Various artists' : [...item.artists][0], count].filter(Boolean).join('  ·  ') : count;
+  const icon = item.isFolder ? '▤' : item.isPlaylist ? '≡' : gtype === 'album' ? '◉' : '☺';
   return (
     <Tap onPress={() => onOpen(item, gtype)} onLongPress={item.isPlaylist ? () => onMore(item) : undefined} activeOpacity={0.6} style={s.row}>
       {item.cover ? <Image resizeMethod="resize" fadeDuration={0} source={{ uri: item.cover }} style={s.thumb} /> : <LinearGradient colors={pal(item.gkey)} style={s.thumb}><Text style={s.thumbT}>{icon}</Text></LinearGradient>}
@@ -801,7 +833,7 @@ function Player() {
   const onPlay = useCallback((i) => act.current.playAt(i), []);
   const onMoreSong = useCallback((i, plId) => setSheet({ type: 'song', i, plId: plId || null }), []);
   const onMoreGroup = useCallback((item) => setSheet({ type: 'playlist', id: item.id }), []);
-  const openGroup = useCallback((item, gt) => setGroup(item.isPlaylist ? { type: 'playlist', id: item.id } : { type: gt, name: item.gkey }), []);
+  const openGroup = useCallback((item, gt) => setGroup(item.isFolder ? { type: 'folder', dir: item.fkey, name: item.gkey } : item.isPlaylist ? { type: 'playlist', id: item.id } : { type: gt, name: item.gkey }), []);
   const scale = useVal(0.88);
   const listRef = useRef(null);
   const [upd, setUpd] = useState(null);
@@ -1034,6 +1066,15 @@ function Player() {
     const list = pl.uris.map((u) => st.current.tracks.find((x) => x.uri === u)).filter(Boolean);
     if (!list.length) { flash('This playlist is empty'); return; }
     try { await loadQueue(list, list[0].uri, { play: true }); } catch (e) { setMsg("Couldn't play this playlist"); }
+  };
+  // Play everything in the open folder (what is shown, so the search box still filters it). shuf = start at a random song, shuffled.
+  const playFolder = async (list, shuf) => {
+    if (!list.length) { flash('No songs in this folder'); return; }
+    try {
+      if (shuf) setShuffle(true);
+      const start = shuf ? list[Math.floor(Math.random() * list.length)] : list[0];
+      await loadQueue(list, start.uri, { play: true, ...(shuf ? { sh: true } : {}) });
+    } catch (e) { setMsg("Couldn't play this folder"); }
   };
   const playNext = async (i) => {
     const t = st.current.tracks[i];
@@ -1452,7 +1493,8 @@ function Player() {
   const dq = useDeferredValue(query); // typing stays instant; the list catches up right behind it
   const q = dq.trim().toLowerCase();
   const gtype = tab === 'albums' ? 'album' : 'artist';
-  const grouping = (tab === 'albums' || tab === 'artists' || tab === 'playlists') && !group;
+  const grouping = (tab === 'albums' || tab === 'artists' || tab === 'playlists' || tab === 'folders') && !group;
+  const inFolder = !!group && group.type === 'folder';
   const inPlaylist = !!group && group.type === 'playlist';
   const plGroup = inPlaylist ? playlists.find((p) => p.id === group.id) : null;
   const shown = useMemo(() => {
@@ -1463,7 +1505,7 @@ function Player() {
     }
     const gk = (x) => ((gtype === 'album' ? x.album : x.artist) || '').trim() || (gtype === 'album' ? 'Unknown album' : 'Unknown artist');
     let list = tracks.map((x, i) => ({ ...x, i })).filter((x) => (tab !== 'fav' || x.fav)
-      && (!group || gk(x).toLowerCase() === group.name.toLowerCase()) && matches(x));
+      && (!group || (inFolder ? dirOf(x.src) === group.dir : gk(x).toLowerCase() === group.name.toLowerCase())) && matches(x));
     if (az) list = [...list].sort((a, b) => a.name.localeCompare(b.name));
     return list;
   }, [tracks, playlists, tab, group, q, az]);
@@ -1476,6 +1518,21 @@ function Player() {
         return { isGroup: true, isPlaylist: true, id: pl.id, gkey: pl.name, count: ts.length, cover: (ts.find((x) => x.cover) || {}).cover || null };
       });
     }
+    if (tab === 'folders') {
+      const roots = folders.map((f) => rootOf(f.uri)).filter(Boolean);
+      const fm = new Map();
+      tracks.forEach((x) => {
+        const dir = dirOf(x.src);
+        if (!fm.has(dir)) {
+          const lb = dirLabel(dir);
+          fm.set(dir, { isGroup: true, isFolder: true, fkey: dir, gkey: lb.name, path: lb.path, count: 0, cover: null,
+            synced: !!dir && roots.some((r) => dir === r || dir.startsWith(r + '/')) });
+        }
+        const g = fm.get(dir); g.count++; if (!g.cover && x.cover) g.cover = x.cover;
+      });
+      return [...fm.values()].filter((g) => !q || (g.gkey + ' ' + g.path).toLowerCase().includes(q))
+        .sort((a, b) => (a.fkey === '') - (b.fkey === '') || a.gkey.localeCompare(b.gkey) || a.path.localeCompare(b.path));
+    }
     const gk = (x) => ((gtype === 'album' ? x.album : x.artist) || '').trim() || (gtype === 'album' ? 'Unknown album' : 'Unknown artist');
     const m = new Map();
     tracks.forEach((x) => {
@@ -1484,7 +1541,7 @@ function Player() {
       const g = m.get(lk); g.count++; if (!g.cover && x.cover) g.cover = x.cover; if (x.artist) g.artists.add(x.artist);
     });
     return [...m.values()].filter((g) => !q || g.gkey.toLowerCase().includes(q)).sort((a, b) => a.gkey.localeCompare(b.gkey));
-  }, [tracks, playlists, tab, grouping, q]);
+  }, [tracks, playlists, folders, tab, grouping, q]);
   st.current.shown = shown;
   const sheetData = () => {
     if (!sheet) return null;
@@ -1654,6 +1711,7 @@ function Player() {
               <Pill on={tab === 'fav'} label="Favorites" onPress={() => { setTab('fav'); setGroup(null); }} />
               <Pill on={tab === 'albums'} label="Albums" onPress={() => { setTab('albums'); setGroup(null); }} />
               <Pill on={tab === 'artists'} label="Artists" onPress={() => { setTab('artists'); setGroup(null); }} />
+              <Pill on={tab === 'folders'} label="Folders" onPress={() => { setTab('folders'); setGroup(null); }} />
               <Pill on={tab === 'playlists'} label="Playlists" onPress={() => { setTab('playlists'); setGroup(null); }} />
               <Pill on={az} label="A–Z" onPress={() => setAz(!az)} />
             </View>
@@ -1661,8 +1719,16 @@ function Player() {
               <View style={s.groupBar}>
                 <Tap onPress={() => setGroup(null)} hitSlop={8}><Text style={s.back}>‹ Back</Text></Tap>
                 <Text style={s.groupT} numberOfLines={1}>{inPlaylist ? (plGroup ? plGroup.name : '') : group.name}</Text>
+                {inFolder && shown.length > 0 && <Tap onPress={() => playFolder(shown, true)} hitSlop={8}><Text style={[s.back, { marginRight: 14 }]}>⇄ Shuffle</Text></Tap>}
+                {inFolder && shown.length > 0 && <Tap onPress={() => playFolder(shown, false)} hitSlop={8}><Text style={s.back}>▶ Play</Text></Tap>}
                 {inPlaylist && plGroup && plGroup.uris.length > 0 && <Tap onPress={() => playPlaylist(plGroup)} hitSlop={8}><Text style={s.back}>▶ Play</Text></Tap>}
               </View>
+            )}
+            {tab === 'folders' && !group && (
+              <Tap onPress={pickFolder} activeOpacity={0.6} style={s.row}>
+                <View style={[s.thumb, { backgroundColor: 'rgba(255,255,255,0.12)' }]}><Text style={s.thumbT}>＋</Text></View>
+                <View style={s.rowMid}><Text style={s.rowT}>Add folder</Text><Text style={s.rowSub}>New songs in it are added automatically</Text></View>
+              </Tap>
             )}
             {tab === 'playlists' && !group && (
               <Tap onPress={() => openNewPlaylist(null)} activeOpacity={0.6} style={s.row}>
@@ -1672,7 +1738,7 @@ function Player() {
             )}
 </Animated.View>
 </View>}
-              ListEmptyComponent={<Text style={s.empty}>{inPlaylist && !q ? 'This playlist is empty. Long-press a song and choose "Add to playlist".' : tab === 'playlists' && !group && !q ? 'No playlists yet. Tap "New playlist" above.' : tracks.length ? 'No matches' : 'Tap + to add music from your phone'}</Text>}
+              ListEmptyComponent={<Text style={s.empty}>{inPlaylist && !q ? 'This playlist is empty. Long-press a song and choose "Add to playlist".' : tab === 'playlists' && !group && !q ? 'No playlists yet. Tap "New playlist" above.' : tab === 'folders' && !group && !q ? 'No folders yet. Tap "Add folder" above to pick one from your phone.' : tracks.length ? 'No matches' : 'Tap + to add music from your phone'}</Text>}
               renderItem={renderItem}
             />
         <UpdateModal upd={upd} accent={accent} onClose={() => setUpd(null)} />
