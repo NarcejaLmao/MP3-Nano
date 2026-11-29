@@ -169,42 +169,65 @@ const txt = (str, enc) => {
 const readMeta = async (uri, id, opts = {}) => {
   const out = {};
   let lyr = '';
+  const readAt = async (pos, len) => atob(await FileSystem.readAsStringAsync(uri, { encoding: B64, position: pos, length: len }));
+  // one frame: `f` is its body as a binary string
+  const handle = async (fid, f) => {
+    if (fid === 'TIT2') out.title = txt(f.slice(1), f.charCodeAt(0));
+    else if (fid === 'TPE1') out.artist = txt(f.slice(1), f.charCodeAt(0));
+    else if (fid === 'TALB') out.album = txt(f.slice(1), f.charCodeAt(0));
+    else if (fid === 'USLT' && !lyr) lyr = parseUslt(f, txt);
+    else if (fid === 'APIC' && !out.cover && !opts.noCover) {
+      const enc = f.charCodeAt(0);
+      const i = f.indexOf('\0', 1);
+      const mime = f.slice(1, i);
+      let k = i + 2;
+      if (enc === 1 || enc === 2) { while (k + 1 < f.length && !(f.charCodeAt(k) === 0 && f.charCodeAt(k + 1) === 0)) k += 2; k += 2; }
+      else { k = f.indexOf('\0', k) + 1; }
+      const img = f.slice(k);
+      if (img.length > 200) {
+        const cu = `${DIR}${id}.${/png/i.test(mime) ? 'png' : 'jpg'}`;
+        await FileSystem.writeAsStringAsync(cu, btoa(img), { encoding: B64 });
+        out.cover = cu;
+      }
+    }
+  };
+  const WANT = { TIT2: 1, TPE1: 1, TALB: 1, USLT: 1, APIC: 1 };
   try {
     if (typeof atob !== 'function') return out;
     // read the 10-byte header first, then only as much as the tag actually is (usually a few KB, not 3 MB)
-    const head = atob(await FileSystem.readAsStringAsync(uri, { encoding: B64, position: 0, length: 10 }));
+    const head = await readAt(0, 10);
     if (head.slice(0, 3) !== 'ID3') return out;
-    const b = atob(await FileSystem.readAsStringAsync(uri, { encoding: B64, position: 0, length: Math.min(synch(head, 6) + 10, 3145728) }));
-    const ver = b.charCodeAt(3);
-    const end = Math.min(synch(b, 6) + 10, b.length);
-    let p = 10;
-    if (b.charCodeAt(5) & 0x40) p += ver === 4 ? synch(b, 10) : num(b, 10, 4) + 4;
-    while (p + 10 <= end) {
-      const fid = b.substr(p, 4);
-      if (!/^[A-Z0-9]{4}$/.test(fid)) break;
-      const size = ver === 4 ? synch(b, p + 4) : num(b, p + 4, 4);
-      const st0 = p + 10;
-      if (size <= 0 || st0 + size > b.length) break;
-      const f = b.substr(st0, size);
-      if (fid === 'TIT2') out.title = txt(f.slice(1), f.charCodeAt(0));
-      else if (fid === 'TPE1') out.artist = txt(f.slice(1), f.charCodeAt(0));
-      else if (fid === 'TALB') out.album = txt(f.slice(1), f.charCodeAt(0));
-      else if (fid === 'USLT' && !lyr) lyr = parseUslt(f, txt);
-      else if (fid === 'APIC' && !out.cover && !opts.noCover) {
-        const enc = f.charCodeAt(0);
-        const i = f.indexOf('\0', 1);
-        const mime = f.slice(1, i);
-        let k = i + 2;
-        if (enc === 1 || enc === 2) { while (k + 1 < f.length && !(f.charCodeAt(k) === 0 && f.charCodeAt(k + 1) === 0)) k += 2; k += 2; }
-        else { k = f.indexOf('\0', k) + 1; }
-        const img = f.slice(k);
-        if (img.length > 200) {
-          const cu = `${DIR}${id}.${/png/i.test(mime) ? 'png' : 'jpg'}`;
-          await FileSystem.writeAsStringAsync(cu, btoa(img), { encoding: B64 });
-          out.cover = cu;
-        }
+    const tagEnd = synch(head, 6) + 10;
+    const ver = head.charCodeAt(3);
+    if (tagEnd <= 3145728) {
+      const b = await readAt(0, tagEnd);
+      const end = Math.min(synch(b, 6) + 10, b.length);
+      let p = 10;
+      if (b.charCodeAt(5) & 0x40) p += ver === 4 ? synch(b, 10) : num(b, 10, 4) + 4;
+      while (p + 10 <= end) {
+        const fid = b.substr(p, 4);
+        if (!/^[A-Z0-9]{4}$/.test(fid)) break;
+        const size = ver === 4 ? synch(b, p + 4) : num(b, p + 4, 4);
+        const st0 = p + 10;
+        if (size <= 0 || st0 + size > b.length) break;
+        await handle(fid, b.substr(st0, size));
+        p = st0 + size;
       }
-      p = st0 + size;
+    } else {
+      // A huge tag (a very large embedded cover): loading it whole is too much, and cutting it off lost every frame after
+      // the cover (often the lyrics). Walk the frames by their headers and read only the bodies that are wanted.
+      let p = 10;
+      if (head.charCodeAt(5) & 0x40) { const eh = await readAt(10, 4); p += ver === 4 ? synch(eh, 0) : num(eh, 0, 4) + 4; }
+      while (p + 10 <= tagEnd) {
+        const h = await readAt(p, 10);
+        const fid = h.slice(0, 4);
+        if (!/^[A-Z0-9]{4}$/.test(fid)) break;
+        const size = ver === 4 ? synch(h, 4) : num(h, 4, 4);
+        if (size <= 0 || p + 10 + size > tagEnd) break;
+        // text and lyrics frames are small; a cover is taken only if it is a sane size and still wanted
+        if (WANT[fid] && (fid !== 'APIC' ? size <= 1048576 : (!out.cover && !opts.noCover && size <= 6291456))) await handle(fid, await readAt(p + 10, size));
+        p += 10 + size;
+      }
     }
     if (lyr) { const lu = `${DIR}${id}.lyr`; await FileSystem.writeAsStringAsync(lu, lyr); out.lyrics = lu; }
   } catch (e) {}
