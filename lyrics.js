@@ -53,9 +53,13 @@ const norm = (s) => {
   return v.replace(/[^a-z0-9\u00c0-\uffff]+/g, '');
 };
 
+// The info tags a .lrc file can start with ([ar:Artist], [offset:+100] ...). Only these are dropped: this also runs on plain
+// lyrics, where a section header like "[Chorus: Drake]" or "[Intro: Both]" is real text and must stay.
+const LRC_INFO = /^\s*\[(?:ti|ar|al|au|lr|length|by|offset|re|tool|ve):[^\]]*\]\s*$/i;
+
 // Synced (.lrc) lyrics -> plain text: drop [mm:ss.xx] stamps, <mm:ss.xx> word stamps and [ar:...] info lines.
 export const stripTimestamps = (s) => String(s || '').split(/\r?\n/)
-  .filter((l) => !/^\s*\[[a-z]{2,}:[^\]]*\]\s*$/i.test(l))
+  .filter((l) => !LRC_INFO.test(l))
   .map((l) => l.replace(/\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g, '').replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g, '').trim())
   .join('\n');
 
