@@ -24,7 +24,7 @@ let lastSave = 0;
 let playing = false;
 let lastTick = 0;
 let cur = null;
-let sess = { ms: 0, counted: false, dur: 0, lastPos: 0 };
+let sess = { ms: 0, counted: false, dur: 0, lastPos: 0, id: null }; // id: the song this listening session belongs to
 
 const pad = (n) => String(n).padStart(2, '0');
 export const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -67,7 +67,7 @@ const save = async (force) => {
 };
 
 const toCur = (t) => (t ? { id: t.id, name: t.title || 'Unknown', artist: t.artist && t.artist !== 'Unknown artist' ? t.artist : '', album: t.album || '' } : null);
-const newSess = () => { sess = { ms: 0, counted: false, dur: 0, lastPos: 0 }; };
+const newSess = (id = null) => { sess = { ms: 0, counted: false, dur: 0, lastPos: 0, id }; };
 
 // Credit the time elapsed since the last tick to the total, today, and the current song.
 const flush = (now = Date.now()) => {
@@ -105,7 +105,7 @@ const flush = (now = Date.now()) => {
 const refreshCur = async () => {
   try {
     const t = await TrackPlayer.getActiveTrack();
-    if (t && !cur) { cur = toCur(t); newSess(); }
+    if (t && !cur) { cur = toCur(t); newSess(cur.id); }
   } catch (e) {}
 };
 
@@ -125,7 +125,10 @@ export const startTracking = () => {
     await load();
     flush();
     cur = toCur(e.track);
-    newSess();
+    // Only a different song starts a new listening session. The player also announces the song that is already
+    // playing again when the queue is rebuilt around it (or briefly reports no track in between); that is still the
+    // same listen, so it must not be counted as another play. A real restart is caught by the position check below.
+    if (cur && cur.id !== sess.id) newSess(cur.id);
     if (dedupe(cur && cur.id)) dirty = true;
     save(true);
   });
@@ -136,7 +139,7 @@ export const startTracking = () => {
     flush();
     const p = e.position || 0;
     sess.dur = (e.duration || 0) * 1000;
-    if (sess.lastPos - p > 5 && p < 3) newSess(); // song restarted (repeat one / seek to start)
+    if (sess.lastPos - p > 5 && p < 3) newSess(sess.id); // song restarted (repeat one / seek to start)
     sess.lastPos = p;
     save();
   });
@@ -144,6 +147,7 @@ export const startTracking = () => {
   TrackPlayer.addEventListener(Event.PlaybackQueueEnded, async () => {
     await load();
     if (playing) { flush(); playing = false; }
+    newSess(); // the listen is over: playing the same song again later counts as a new play
     save(true);
   });
 
