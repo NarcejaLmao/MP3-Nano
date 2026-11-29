@@ -59,7 +59,45 @@ export const stripTimestamps = (s) => String(s || '').split(/\r?\n/)
   .map((l) => l.replace(/\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g, '').replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g, '').trim())
   .join('\n');
 
+// Synced (.lrc) text -> [{ t: ms, text }] sorted by time. Handles several stamps on one line ("[00:10.5][01:20.0]chorus"),
+// the [offset:+/-ms] tag and word stamps (dropped). Lines without a stamp are ignored. Returns [] when there is no timing.
+export function parseLrc(src) {
+  const out = [];
+  let offset = 0;
+  for (const raw of String(src || '').split(/\r?\n/)) {
+    const om = /^\s*\[offset:\s*([+-]?\d+)\s*\]/i.exec(raw);
+    if (om) { offset = parseInt(om[1], 10) || 0; continue; }
+    const stamps = [];
+    let rest = raw;
+    let m;
+    while ((m = /^\s*\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/.exec(rest))) {
+      const frac = m[3] ? parseInt((m[3] + '00').slice(0, 3), 10) : 0;
+      stamps.push(parseInt(m[1], 10) * 60000 + parseInt(m[2], 10) * 1000 + frac);
+      rest = rest.slice(m[0].length);
+    }
+    if (!stamps.length) continue;
+    const text = rest.replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g, '').trim();
+    for (const t of stamps) out.push({ t: Math.max(0, t - offset), text });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+// True when the text carries real timing (a few stamped lines), so it can be shown line by line.
+export const isSynced = (s) => parseLrc(s).filter((l) => l.text).length >= 3;
+
+// Index of the line being sung at `ms` (-1 before the first line). `lines` comes from parseLrc.
+export function activeLine(lines, ms) {
+  let lo = 0, hi = lines.length - 1, ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (lines[mid].t <= ms) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return ans;
+}
+
 const textOf = (it) => tidy((it && it.plainLyrics) || stripTimestamps(it && it.syncedLyrics));
+// What gets saved: the timed version when the database has one (the plain text is derived from it when shown), else plain.
+const saveOf = (it) => { const sy = it && it.syncedLyrics; return sy && isSynced(sy) ? tidy(sy) : textOf(it); };
 
 // Picks the result that really is this song, or null. A wrong song's lyrics are worse than none, so the title must
 // match, the artist must match when known, and the length must be close when known.
@@ -89,6 +127,7 @@ export function bestMatch(items, q) {
       score += d <= 2 ? 3 : d <= 5 ? 1 : 0;
     }
     if (it.instrumental) score -= 1;
+    if (it.syncedLyrics && isSynced(it.syncedLyrics)) score += 1; // prefer the timed version of the same song
     if (score > bestScore) { best = it; bestScore = score; }
   }
   return best;
@@ -124,7 +163,7 @@ export async function findLyricsOnline(info, opts = {}) {
     if (!it) return null;
     if (it.instrumental) return { status: 'instrumental' };
     const text = textOf(it);
-    return text ? { status: 'found', text, source: 'LRCLIB' } : null;
+    return text ? { status: 'found', text: saveOf(it), source: 'LRCLIB' } : null;
   };
 
   // 1. exact lookup by title + artist (+ album and length when known)

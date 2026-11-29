@@ -12,7 +12,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { load as loadStats, summarize, resetStats, fmtDur, exportStats, importStats, saveNow as saveStatsNow } from './stats';
 import { writeAtomic, readJson } from './storage';
 import { dedupeTracks, makeKey, makeSeen } from './dedupe';
-import { parseUslt, findLyricsOnline } from './lyrics';
+import { parseUslt, findLyricsOnline, parseLrc, isSynced, activeLine, stripTimestamps } from './lyrics';
 import { buildBackup, parseBackup, applyBackup, describeBackup, pendingCount } from './backup';
 import { runAuto, setFolder as setBackupFolder, clearFolder as clearBackupFolder, snapshotBeforeRestore, listSnapshots, readSnapshot, getStatus as backupStatus, stamp as backupStamp, whenLabel } from './autobackup';
 
@@ -585,13 +585,19 @@ const LyricsSheet = React.memo(({ track, onClose, onFind, auto }) => {
   const [phase, setPhase] = useState('loading'); // loading | shown | searching | none | offline | instrumental
   const [online, setOnline] = useState(false);
   const [searched, setSearched] = useState(false); // an online search for this song has finished
+  const [cur, setCur] = useState(-1); // line being sung (timed lyrics only)
   const run = useRef(null);
+  const scroller = useRef(null);
+  const ys = useRef([]);          // top of every line, measured as it lays out
+  const holdUntil = useRef(0);    // the person is scrolling by hand: don't pull the view back until this time
   const winH = useWindowDimensions().height;
   const uri = track && track.uri;
+  const lines = useMemo(() => parseLrc(text), [text]);
+  const synced = useMemo(() => isSynced(text), [text]);
   useEffect(() => {
     if (!track) return;
     let on = true;
-    setText(''); setSearched(false); setOnline(track.lyrSrc === 'online');
+    setText(''); setSearched(false); setCur(-1); ys.current = []; setOnline(track.lyrSrc === 'online');
     run.current = async () => {
       setPhase('searching');
       const r = await onFind(track);
@@ -602,13 +608,52 @@ const LyricsSheet = React.memo(({ track, onClose, onFind, auto }) => {
     };
     if (track.lyrics) {
       setPhase('loading');
-      FileSystem.readAsStringAsync(track.lyrics).then((t) => { if (on) { setText(t || ''); setPhase(t ? 'shown' : 'none'); } }, () => { if (on) setPhase('none'); });
+      FileSystem.readAsStringAsync(track.lyrics).then((t) => {
+        if (!on) return;
+        setText(t || ''); setPhase(t ? 'shown' : 'none');
+        // plain lyrics: once, quietly look for a timed version so the song can be followed line by line
+        if (t && !isSynced(t) && auto && !track.lyrSyncTried) {
+          onFind(track, true).then((r) => { if (on && r && r.status === 'found') { setText(r.text); setOnline(true); } }, () => {});
+        }
+      }, () => { if (on) setPhase('none'); });
     } else if (auto && !track.lyrOnline) run.current();
     else setPhase('none');
     return () => { on = false; };
   }, [uri]);
+
+  // follow the song: ask the player where it is a few times a second (only for the song that is really playing)
+  useEffect(() => {
+    if (!track || phase !== 'shown' || !synced) return;
+    let on = true;
+    const tick = async () => {
+      try {
+        const at = await TrackPlayer.getActiveTrack();
+        if (!on || !at || at.id !== track.uri) return;
+        const pr = await TrackPlayer.getProgress();
+        if (on) setCur(activeLine(lines, pr.position * 1000 + 150));
+      } catch (e) {}
+    };
+    tick();
+    const id = setInterval(tick, 300);
+    return () => { on = false; clearInterval(id); };
+  }, [uri, phase, synced, lines]);
+
+  // keep the current line about a third of the way down, like Spotify
+  useEffect(() => {
+    if (cur < 0 || Date.now() < holdUntil.current) return;
+    const y = ys.current[cur];
+    if (y != null && scroller.current) scroller.current.scrollTo({ y: Math.max(0, y - winH * 0.18), animated: true });
+  }, [cur]);
+
+  const seekTo = async (ms) => {
+    try {
+      const at = await TrackPlayer.getActiveTrack();
+      if (at && at.id === track.uri) { await TrackPlayer.seekTo(ms / 1000); holdUntil.current = 0; progForce(); }
+    } catch (e) {}
+  };
   if (!track) return null;
   const again = (label) => <Tap onPress={() => run.current && run.current()} style={{ marginTop: 6 }}><Text style={[s.setL, { fontWeight: '700' }]}>{label}</Text></Tap>;
+  const holdScroll = () => { holdUntil.current = Date.now() + 4000; };
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <View style={s.sheetBack}>
@@ -622,11 +667,19 @@ const LyricsSheet = React.memo(({ track, onClose, onFind, auto }) => {
               </View>
               <Tap onPress={onClose} hitSlop={10}><Text style={s.back}>Done</Text></Tap>
             </View>
-            <ScrollView style={{ maxHeight: Math.min(560, winH * 0.75) }} nestedScrollEnabled bounces overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: 28 }}>
-              {phase === 'shown' ? <View>
-                <Text style={s.lyrics} selectable>{text}</Text>
+            <ScrollView ref={scroller} onScrollBeginDrag={holdScroll} onMomentumScrollBegin={holdScroll} scrollEventThrottle={64}
+              style={{ maxHeight: synced && phase === 'shown' ? winH * 0.7 : Math.min(560, winH * 0.75) }} nestedScrollEnabled bounces overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: synced && phase === 'shown' ? winH * 0.3 : 28 }}>
+              {phase === 'shown' ? (synced ? <View>
+                {lines.map((l, i) => (
+                  <Pressable key={i} onPress={() => seekTo(l.t)} onLayout={(e) => { ys.current[i] = e.nativeEvent.layout.y; }}>
+                    <Text style={[s.lrcLine, i === cur ? s.lrcOn : i < cur ? s.lrcPast : null, !l.text && { opacity: 0.4 }]}>{l.text || '♪'}</Text>
+                  </Pressable>
+                ))}
                 {online && <Text style={s.lyricsSrc}>Lyrics from LRCLIB</Text>}
-              </View>
+              </View> : <View>
+                <Text style={s.lyrics} selectable>{stripTimestamps(text)}</Text>
+                {online && <Text style={s.lyricsSrc}>Lyrics from LRCLIB</Text>}
+              </View>)
                 : phase === 'searching' ? <Text style={s.stEmpty}>Searching online…</Text>
                 : phase === 'loading' ? <Text style={s.stEmpty}>Loading…</Text>
                 : phase === 'instrumental' ? <Text style={s.stEmpty}>This song is instrumental.</Text>
@@ -1003,9 +1056,22 @@ function Player() {
   const lyrBackoff = useRef(0);
   // Looks one song up. On a definite answer (found / nothing / instrumental) the song is marked as looked up, so it isn't asked again
   // for a month; on a network problem nothing is marked and { status: 'error' } comes back.
-  const lookupLyrics = async (t) => {
+  // upgrade = true: the song already has plain lyrics; look only for a timed version and swap it in if one exists.
+  const lookupLyrics = async (t, upgrade) => {
     const r = await findLyricsOnline({ name: t.name, artist: t.artist, album: t.album, duration: t.d });
     if (r.status === 'error') return r;
+    if (upgrade) {
+      const ok = r.status === 'found' && isSynced(r.text);
+      const patch = { lyrSyncTried: true };
+      if (ok) {
+        if (!st.current.tracks.some((x) => x.uri === t.uri)) return { status: 'none' };
+        const lu = t.lyrics || `${DIR}${t.uri.split('/').pop().replace(/\.[^.]+$/, '')}.lyr`;
+        try { await FileSystem.writeAsStringAsync(lu, r.text); } catch (e) { return { status: 'error' }; }
+        patch.lyrics = lu; patch.lyrSrc = 'online';
+      }
+      setTracks((p) => p.map((x) => (x.uri === t.uri ? { ...x, ...patch } : x)));
+      return ok ? r : { status: 'none' };
+    }
     const patch = { lyrOnline: Date.now() };
     if (r.status === 'found') {
       if (!st.current.tracks.some((x) => x.uri === t.uri)) return { status: 'none' }; // removed while searching
@@ -1807,6 +1873,9 @@ const s = StyleSheet.create({
   stSince: { color: 'rgba(255,255,255,0.6)', fontSize: 13, marginTop: 2 },
   lyricsSrc: { color: 'rgba(255,255,255,0.4)', fontSize: 12, marginTop: 20 },
   lyrics: { color: 'rgba(255,255,255,0.92)', fontSize: 17, lineHeight: 28, marginTop: 8 },
+  lrcLine: { color: 'rgba(255,255,255,0.38)', fontSize: 26, lineHeight: 34, fontWeight: '800', paddingVertical: 9 },
+  lrcPast: { color: 'rgba(255,255,255,0.55)' },
+  lrcOn: { color: '#fff' },
   stEmpty: { color: 'rgba(255,255,255,0.55)', marginTop: 24, marginBottom: 12 },
   updBack: { flex: 1, backgroundColor: 'rgba(0,0,0,0.62)', alignItems: 'center', justifyContent: 'center', padding: 26 },
   updKick: { color: 'rgba(255,255,255,0.5)', fontSize: 11, letterSpacing: 1.6, fontWeight: '700' },
