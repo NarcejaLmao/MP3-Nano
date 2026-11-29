@@ -1248,8 +1248,11 @@ function Player() {
       try {
         const q = await TrackPlayer.getQueue();
         const qi = q.findIndex((x) => x.id === t.uri);
-        if (st.current.active && st.current.active.id === t.uri) await TrackPlayer.reset();
-        else if (qi >= 0) await TrackPlayer.remove(qi);
+        if (st.current.active && st.current.active.id === t.uri) {
+          // removing the song that is playing: move on to the next one (or the first) instead of killing the whole queue
+          if (q.length > 1 && qi >= 0) { await TrackPlayer.skip(qi + 1 < q.length ? qi + 1 : 0); await TrackPlayer.remove(qi); }
+          else await TrackPlayer.reset();
+        } else if (qi >= 0) await TrackPlayer.remove(qi);
       } catch (e) {}
       if (t.src) setRemoved((p) => (p.includes(t.src) ? p : [...p, t.src]));
       FileSystem.deleteAsync(t.uri, { idempotent: true }).catch(() => {});
