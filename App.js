@@ -12,7 +12,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { load as loadStats, summarize, resetStats, fmtDur, exportStats, importStats, saveNow as saveStatsNow } from './stats';
 import { writeAtomic, readJson } from './storage';
 import { dedupeTracks, makeKey, makeSeen } from './dedupe';
-import { parseUslt } from './lyrics';
+import { parseUslt, findLyricsOnline } from './lyrics';
 import { buildBackup, parseBackup, applyBackup, describeBackup, pendingCount } from './backup';
 import { runAuto, setFolder as setBackupFolder, clearFolder as clearBackupFolder, snapshotBeforeRestore, listSnapshots, readSnapshot, getStatus as backupStatus, stamp as backupStamp, whenLabel } from './autobackup';
 
@@ -262,6 +262,7 @@ const PENDING = FileSystem.documentDirectory + 'pending-restore.json';
 const PENDING_MAX_AGE = 60 * 24 * 3600 * 1000;
 const RATES = [0.75, 1, 1.25, 1.5, 2];
 const SLEEPS = [0, 15, 30, 60];
+const LYR_RETRY = 30 * 24 * 3600 * 1000; // a song with no lyrics online is looked up again after this long
 /* ---------- playback progress (isolated so the 1-per-second ticks only re-render these tiny components) ---------- */
 const PROG_EVENTS = [Event.PlaybackActiveTrackChanged, Event.PlaybackState];
 let progVal = { position: 0, duration: 0 };
@@ -577,20 +578,37 @@ const StatsSheet = React.memo(({ visible, onClose, accent, libCount }) => {
   );
 });
 
-// Lyrics read from the song's own tags (saved as a small text file next to the song when it was added).
-const LyricsSheet = React.memo(({ track, onClose }) => {
-  const [text, setText] = useState(null); // null = loading, '' = nothing to show
+// Lyrics: read from the song's own tags, or found online (LRCLIB). Either way they are a small text file next to the song.
+// onFind(track) looks the song up online and resolves { status, text }, see lyrics.js. `auto`: search by itself when the song has none yet.
+const LyricsSheet = React.memo(({ track, onClose, onFind, auto }) => {
+  const [text, setText] = useState('');
+  const [phase, setPhase] = useState('loading'); // loading | shown | searching | none | offline | instrumental
+  const [online, setOnline] = useState(false);
+  const [searched, setSearched] = useState(false); // an online search for this song has finished
+  const run = useRef(null);
   const winH = useWindowDimensions().height;
-  const path = track && track.lyrics;
+  const uri = track && track.uri;
   useEffect(() => {
     if (!track) return;
     let on = true;
-    setText(null);
-    if (!path) { setText(''); return; }
-    FileSystem.readAsStringAsync(path).then((t) => { if (on) setText(t || ''); }, () => { if (on) setText(''); });
+    setText(''); setSearched(false); setOnline(track.lyrSrc === 'online');
+    run.current = async () => {
+      setPhase('searching');
+      const r = await onFind(track);
+      if (!on) return;
+      setSearched(true);
+      if (r.status === 'found') { setText(r.text); setOnline(true); setPhase('shown'); }
+      else setPhase(r.status === 'error' ? 'offline' : r.status === 'instrumental' ? 'instrumental' : 'none');
+    };
+    if (track.lyrics) {
+      setPhase('loading');
+      FileSystem.readAsStringAsync(track.lyrics).then((t) => { if (on) { setText(t || ''); setPhase(t ? 'shown' : 'none'); } }, () => { if (on) setPhase('none'); });
+    } else if (auto && !track.lyrOnline) run.current();
+    else setPhase('none');
     return () => { on = false; };
-  }, [path]);
+  }, [uri]);
   if (!track) return null;
+  const again = (label) => <Tap onPress={() => run.current && run.current()} style={{ marginTop: 6 }}><Text style={[s.setL, { fontWeight: '700' }]}>{label}</Text></Tap>;
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <View style={s.sheetBack}>
@@ -605,7 +623,15 @@ const LyricsSheet = React.memo(({ track, onClose }) => {
               <Tap onPress={onClose} hitSlop={10}><Text style={s.back}>Done</Text></Tap>
             </View>
             <ScrollView style={{ maxHeight: Math.min(560, winH * 0.75) }} nestedScrollEnabled bounces overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: 28 }}>
-              {text === null ? <Text style={s.stEmpty}>Loading…</Text> : text ? <Text style={s.lyrics} selectable>{text}</Text> : <Text style={s.stEmpty}>No lyrics found in this song.</Text>}
+              {phase === 'shown' ? <View>
+                <Text style={s.lyrics} selectable>{text}</Text>
+                {online && <Text style={s.lyricsSrc}>Lyrics from LRCLIB</Text>}
+              </View>
+                : phase === 'searching' ? <Text style={s.stEmpty}>Searching online…</Text>
+                : phase === 'loading' ? <Text style={s.stEmpty}>Loading…</Text>
+                : phase === 'instrumental' ? <Text style={s.stEmpty}>This song is instrumental.</Text>
+                : phase === 'offline' ? <View><Text style={s.stEmpty}>Couldn't reach the lyrics service. Check your connection.</Text>{again('Try again')}</View>
+                : <View><Text style={s.stEmpty}>{searched || track.lyrOnline ? 'No lyrics found for this song.' : 'No lyrics in this song.'}</Text>{again('Search online')}</View>}
             </ScrollView>
           </Glass>
         </View>
@@ -703,6 +729,7 @@ function Player() {
   const closeLyrics = useCallback(() => setLyricsFor(null), []);
   const closeStats = useCallback(() => setStatsOpen(false), []);
   const [autoSync, setAutoSync] = useState(true);
+  const [onlineLyrics, setOnlineLyrics] = useState(true); // look up missing lyrics online (sends title + artist to lrclib.net)
   const [folders, setFolders] = useState([]);
   const [removed, setRemoved] = useState([]);
   const [playlists, setPlaylists] = useState([]); // [{ id, name, uris: [track uri, ...] }]
@@ -715,7 +742,7 @@ function Player() {
   const playing = ps.state === State.Playing;
   const index = useMemo(() => (active ? tracks.findIndex((x) => x.uri === active.id) : -1), [tracks, active && active.id]);
   const st = useRef({});
-  st.current = { autoSync, az, folders, removed, playlists, tracks, index, shuffle, repeat, rate, playing, active };
+  st.current = { onlineLyrics, autoSync, az, folders, removed, playlists, tracks, index, shuffle, repeat, rate, playing, active };
   // stable handlers for the memoised rows
   const act = useRef({});
   const onPlay = useCallback((i) => act.current.playAt(i), []);
@@ -745,7 +772,7 @@ function Player() {
   const lastJson = useRef('');
   const save = () => {
     const c = st.current;
-    const json = JSON.stringify({ tracks: c.tracks, last: c.active ? c.active.id : (lastSaved.current || null), shuffle: c.shuffle, repeat: c.repeat, rate: c.rate, folders: c.folders, removed: c.removed, playlists: c.playlists, autoSync: c.autoSync, az: c.az });
+    const json = JSON.stringify({ tracks: c.tracks, last: c.active ? c.active.id : (lastSaved.current || null), shuffle: c.shuffle, repeat: c.repeat, rate: c.rate, folders: c.folders, removed: c.removed, playlists: c.playlists, autoSync: c.autoSync, onlineLyrics: c.onlineLyrics, az: c.az });
     if (json === lastJson.current) return; // nothing changed since the last write
     lastJson.current = json;
     writeAtomic(STORE, json).catch(() => { lastJson.current = ''; });
@@ -844,7 +871,7 @@ function Player() {
         dd.dropped.forEach((t) => { FileSystem.deleteAsync(t.uri, { idempotent: true }).catch(() => {}); if (t.cover && !ok.some((x) => x.cover === t.cover)) FileSystem.deleteAsync(t.cover, { idempotent: true }).catch(() => {}); if (t.lyrics) FileSystem.deleteAsync(t.lyrics, { idempotent: true }).catch(() => {}); });
         setTracks(ok); setShuffle(!!d.shuffle); setRepeat(d.repeat || 'off'); setRate(d.rate || 1); setFolders(d.folders || []); setRemoved(d.removed || []);
         { const have = new Set(ok.map((x) => x.uri)); setPlaylists((d.playlists || []).map((pl) => ({ ...pl, uris: [...new Set((pl.uris || []).map(mapU))].filter((u) => have.has(u)) }))); }
-        setAutoSync(d.autoSync !== false); setAz(!!d.az);
+        setAutoSync(d.autoSync !== false); setOnlineLyrics(d.onlineLyrics !== false); setAz(!!d.az);
         lastSaved.current = mapU(d.last) || null;
         const q = await TrackPlayer.getQueue();
         const r = await readResume();
@@ -865,7 +892,7 @@ function Player() {
     clearTimeout(saveT.current);
     saveT.current = setTimeout(save, 1500);
     return () => clearTimeout(saveT.current);
-  }, [tracks, shuffle, repeat, rate, ready, folders, removed, playlists, autoSync, az]);
+  }, [tracks, shuffle, repeat, rate, ready, folders, removed, playlists, autoSync, onlineLyrics, az]);
   useEffect(() => { if (!ready) return; const id = setInterval(() => saveResume(), 5000); return () => clearInterval(id); }, [ready]);
   useEffect(() => {
     if (!ready) return;
@@ -978,6 +1005,54 @@ function Player() {
     } catch (e) { flash("Couldn't queue that song"); }
   };
 
+
+  /* ----- lyrics from the internet (only for songs whose tags have none) ----- */
+  const lyrBusy = useRef(false);
+  const lyrBackoff = useRef(0);
+  // Looks one song up. On a definite answer (found / nothing / instrumental) the song is marked as looked up, so it isn't asked again
+  // for a month; on a network problem nothing is marked and { status: 'error' } comes back.
+  const lookupLyrics = async (t) => {
+    const r = await findLyricsOnline({ name: t.name, artist: t.artist, album: t.album, duration: t.d });
+    if (r.status === 'error') return r;
+    const patch = { lyrOnline: Date.now() };
+    if (r.status === 'found') {
+      if (!st.current.tracks.some((x) => x.uri === t.uri)) return { status: 'none' }; // removed while searching
+      const lu = `${DIR}${t.uri.split('/').pop().replace(/\.[^.]+$/, '')}.lyr`;
+      try { await FileSystem.writeAsStringAsync(lu, r.text); } catch (e) { return { status: 'error' }; }
+      patch.lyrics = lu; patch.lyrSrc = 'online';
+    }
+    setTracks((p) => p.map((x) => (x.uri === t.uri ? { ...x, ...patch } : x)));
+    return r;
+  };
+  // Background pass: one song at a time, politely spaced, the playing song first. Stops when offline (tries again later).
+  const scanLyrics = async () => {
+    if (lyrBusy.current) return;
+    lyrBusy.current = true;
+    const doneUris = new Set();
+    try {
+      for (let n = 0; n < 1000; n++) {
+        const c = st.current;
+        if (!c.onlineLyrics || AppState.currentState !== 'active' || Date.now() < lyrBackoff.current) break;
+        const now = Date.now();
+        const todo = c.tracks.filter((t) => t.lyrTried && !t.lyrics && t.name && !doneUris.has(t.uri) && (!t.lyrOnline || now - t.lyrOnline > LYR_RETRY));
+        if (!todo.length) break;
+        const t = (c.active && todo.find((x) => x.uri === c.active.id)) || todo[0];
+        doneUris.add(t.uri);
+        const r = await lookupLyrics(t);
+        if (r.status === 'error') { lyrBackoff.current = Date.now() + 10 * 60000; break; }
+        await new Promise((res) => setTimeout(res, 1200));
+      }
+    } finally { lyrBusy.current = false; }
+  };
+  const scanRef = useRef(); scanRef.current = scanLyrics;
+  const lyrPending = useMemo(() => { const now = Date.now(); return tracks.reduce((n, t) => n + (t.lyrTried && !t.lyrics && t.name && (!t.lyrOnline || now - t.lyrOnline > LYR_RETRY) ? 1 : 0), 0); }, [tracks]);
+  useEffect(() => { if (ready && onlineLyrics && lyrPending) scanRef.current(); }, [ready, onlineLyrics, lyrPending]);
+  useEffect(() => {
+    if (!ready) return;
+    const id = setInterval(() => scanRef.current(), 600000);
+    const sub = AppState.addEventListener('change', (x) => { if (x === 'active') scanRef.current(); });
+    return () => { clearInterval(id); sub.remove(); };
+  }, [ready]);
 
   const AUDIO = /\.(mp3|m4a|aac|wav|flac|ogg|oga|opus|wma|amr|mka)$/i;
   // Files that are certainly not folders. A folder can have a dot in its name ("Vol.10", "Best of.2020"), so "has an extension" alone can't tell.
@@ -1381,7 +1456,7 @@ function Player() {
       { label: 'Play next', onPress: () => playNext(sheet.i) },
       { label: 'Add to playlist', value: '›', onPress: () => setPicker({ uri: t.uri }) },
     ];
-    if (t.lyrics) items.push({ label: 'Lyrics', value: '›', onPress: () => setLyricsFor(t) });
+    items.push({ label: 'Lyrics', value: '›', onPress: () => setLyricsFor(t) });
     if (sheet.plId) items.push({ label: 'Remove from this playlist', onPress: () => toggleInPlaylist(sheet.plId, t.uri) });
     items.push({ label: t.fav ? 'Remove from favorites' : 'Add to favorites', onPress: () => toggleFav(sheet.i) });
     items.push({ label: 'Remove from library', danger: true, onPress: () => remove(sheet.i) });
@@ -1509,7 +1584,7 @@ function Player() {
               <Pill on={repeat !== 'off'} label={repeat === 'one' ? 'Repeat 1' : repeat === 'all' ? 'Repeat all' : 'Repeat'} onPress={() => setRepeat(repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off')} />
               <Pill on={rate !== 1} label={`${rate}x`} onPress={cycleRate} />
               <Pill on={sleep > 0} label={sleep ? `Sleep ${sleep}m` : 'Sleep'} onPress={cycleSleep} />
-              {cur && cur.lyrics ? <Pill on={false} label="Lyrics" onPress={() => setLyricsFor(cur)} /> : null}
+              {cur ? <Pill on={false} label="Lyrics" onPress={() => setLyricsFor(cur)} /> : null}
             </View>
           </Glass>
         </Animated.View>
@@ -1562,6 +1637,8 @@ function Player() {
                 <Text style={s.setSec}>LIBRARY</Text>
                 <SRow label="Sort songs A–Z" right={<Switch value={az} onValueChange={setAz} trackColor={{ false: 'rgba(255,255,255,0.2)', true: accent }} thumbColor="#fff" />} />
                 <SRow label="Auto-add new songs from folders" right={<Switch value={autoSync} onValueChange={setAutoSync} trackColor={{ false: 'rgba(255,255,255,0.2)', true: accent }} thumbColor="#fff" />} />
+                <SRow label="Find missing lyrics online" right={<Switch value={onlineLyrics} onValueChange={setOnlineLyrics} trackColor={{ false: 'rgba(255,255,255,0.2)', true: accent }} thumbColor="#fff" />} />
+                <Text style={[s.rowSub, { paddingHorizontal: 22, marginBottom: 6 }]}>Looks songs up by title and artist on lrclib.net (a free, public lyrics database). Only songs whose tags have no lyrics are sent.</Text>
                 <SRow label="Add folder" value="›" onPress={() => { setSettings(false); setTimeout(pickFolder, 300); }} />
                 {folders.length > 0 && <SRow label="Sync folders now" value="›" onPress={() => { setSettings(false); syncRef.current(true); }} />}
                 {folders.map((f) => (
@@ -1625,7 +1702,7 @@ function Player() {
         </Pressable>
       </Modal>
       <StatsSheet visible={statsOpen} onClose={closeStats} accent={accent} libCount={tracks.length} />
-      <LyricsSheet track={lyricsFor} onClose={closeLyrics} />
+      <LyricsSheet track={lyricsFor} onClose={closeLyrics} onFind={lookupLyrics} auto={onlineLyrics} />
       <Modal visible={menu} transparent animationType="fade" onRequestClose={() => setMenu(false)}>
         <Pressable style={{ flex: 1 }} onPress={() => setMenu(false)}>
           <View style={s.menu}>
@@ -1736,6 +1813,7 @@ const s = StyleSheet.create({
   stKick: { color: 'rgba(255,255,255,0.5)', fontSize: 12, letterSpacing: 1, marginTop: 10 },
   stBig: { fontSize: 46, fontWeight: '800', marginTop: 2 },
   stSince: { color: 'rgba(255,255,255,0.6)', fontSize: 13, marginTop: 2 },
+  lyricsSrc: { color: 'rgba(255,255,255,0.4)', fontSize: 12, marginTop: 20 },
   lyrics: { color: 'rgba(255,255,255,0.92)', fontSize: 17, lineHeight: 28, marginTop: 8 },
   stEmpty: { color: 'rgba(255,255,255,0.55)', marginTop: 24, marginBottom: 12 },
   updBack: { flex: 1, backgroundColor: 'rgba(0,0,0,0.62)', alignItems: 'center', justifyContent: 'center', padding: 26 },
