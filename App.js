@@ -804,8 +804,25 @@ const rootOf = (uri) => {
     return b < 0 ? rest : rest.slice(0, b);
   } catch (e) { return ''; }
 };
-const SongRow = React.memo(({ item, on, eq, mv, accent, plId, onPlay, onMore, onFav }) => (
-  <Tap onPress={() => onPlay(item.i)} onLongPress={() => onMore(item.i, plId)} activeOpacity={0.6}
+const dragFlag = { uri: null }; // which row is being dragged; read by Cell so that row is drawn above its neighbours
+const Cell = ({ item, style, children, onLayout }) => (
+  <View onLayout={onLayout} style={[style, item && dragFlag.uri && item.uri === dragFlag.uri ? { zIndex: 99, elevation: 99 } : null]}>{children}</View>
+);
+const DragHandle = ({ uri, pos, onStart, onMove, onEnd }) => {
+  const live = useRef({}); live.current = { uri, pos, onStart, onMove, onEnd };
+  const pan = useRef(PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onMoveShouldSetPanResponder: () => true,
+    onPanResponderTerminationRequest: () => false,
+    onPanResponderGrant: () => live.current.onStart(live.current.uri, live.current.pos),
+    onPanResponderMove: (_, gs) => live.current.onMove(gs.dy, gs.moveY),
+    onPanResponderRelease: () => live.current.onEnd(),
+    onPanResponderTerminate: () => live.current.onEnd(),
+  })).current;
+  return <View {...pan.panHandlers} style={s.handle}><Text style={s.handleT}>≡</Text></View>;
+};
+const SongRow = React.memo(({ item, on, eq, mv, ro, pos, accent, plId, onPlay, onMore, onFav, onDS, onDM, onDE }) => (
+  <Tap onPress={ro ? () => {} : () => onPlay(item.i)} onLongPress={ro ? undefined : () => onMore(item.i, plId)} activeOpacity={ro ? 1 : 0.6}
     style={[s.row, on && { backgroundColor: accent + '33', borderColor: accent + '66' }, mv && { backgroundColor: accent + '55', borderColor: accent }]}>
     {item.cover ? <Image resizeMethod="resize" fadeDuration={0} source={{ uri: item.cover }} style={s.thumb} /> : <LinearGradient colors={pal(item.name)} style={s.thumb}><Text style={s.thumbT}>♪</Text></LinearGradient>}
     <View style={s.rowMid}>
@@ -813,9 +830,11 @@ const SongRow = React.memo(({ item, on, eq, mv, accent, plId, onPlay, onMore, on
       <Text style={s.rowSub} numberOfLines={1}>{[item.artist, item.d ? fmt(item.d) : null].filter(Boolean).join('  ·  ') || ' '}</Text>
     </View>
     {eq && <Eq />}
-    <Tap onPress={() => onFav(item.i)} hitSlop={8}><Pop k={item.fav} from={0.4}><Text style={[s.heartSm, item.fav && { color: accent }]}>{item.fav ? '♥' : '♡'}</Text></Pop></Tap>
+    {ro
+      ? <DragHandle uri={item.uri} pos={pos} onStart={onDS} onMove={onDM} onEnd={onDE} />
+      : <Tap onPress={() => onFav(item.i)} hitSlop={8}><Pop k={item.fav} from={0.4}><Text style={[s.heartSm, item.fav && { color: accent }]}>{item.fav ? '♥' : '♡'}</Text></Pop></Tap>}
   </Tap>
-), (a, b) => a.on === b.on && a.eq === b.eq && a.mv === b.mv && a.plId === b.plId && a.onPlay === b.onPlay
+), (a, b) => a.on === b.on && a.eq === b.eq && a.mv === b.mv && a.ro === b.ro && (!b.ro || a.pos === b.pos) && a.plId === b.plId && a.onPlay === b.onPlay
   && (a.accent === b.accent || (!b.on && !b.item.fav))
   && (a.item === b.item || (a.item.uri === b.item.uri && a.item.i === b.item.i && a.item.name === b.item.name && a.item.artist === b.item.artist
     && a.item.cover === b.item.cover && a.item.d === b.item.d && a.item.fav === b.item.fav)));
@@ -873,7 +892,7 @@ function Player() {
   const [removed, setRemoved] = useState([]);
   const [playlists, setPlaylists] = useState([]); // [{ id, name, uris: [track uri, ...] }]
   const [sheet, setSheet] = useState(null);       // long-press action sheet (song or playlist)
-  const [moving, setMoving] = useState(null);    // reorder mode: { uri, plId } (plId null = main library order)
+  const [moving, setMoving] = useState(null);    // reorder mode: { plId } (plId null = main library order); every row then shows a drag handle
   const [picker, setPicker] = useState(null);     // "add to playlist" picker: { uri }
   const [nameDlg, setNameDlg] = useState(null);   // create / rename playlist dialog
   const [nameText, setNameText] = useState('');
@@ -1100,24 +1119,77 @@ function Player() {
     setPlaylists((p) => p.map((x) => (x.id === id ? { ...x, uris: has ? x.uris.filter((u) => u !== uri) : [...x.uris, uri] } : x)));
     flash(has ? `Removed from "${pl.name}"` : `Added to "${pl.name}"`);
   };
-  /* ----- reorder: move one song up / down / to the top / to the bottom ----- */
-  const shiftItem = (arr, key, dir, keyFn) => {
+  /* ----- reorder: drag any song by its handle (like Spotify); the list scrolls by itself near the screen edges ----- */
+  const placeItem = (arr, key, to, keyFn) => {
     const from = arr.findIndex((x) => keyFn(x) === key);
-    if (from < 0) return arr;
-    const to = dir === 'top' ? 0 : dir === 'bottom' ? arr.length - 1 : dir === 'up' ? from - 1 : from + 1;
-    if (to < 0 || to >= arr.length || to === from) return arr;
+    if (from < 0 || to < 0 || to >= arr.length || to === from) return arr;
     const r = [...arr];
     const [it] = r.splice(from, 1);
     r.splice(to, 0, it);
     return r;
   };
-  const moveSong = (dir) => {
-    const mv = moving;
+  const movingRef = useRef(null); movingRef.current = moving;
+  const [dragUri, setDragUri] = useState(null);
+  dragFlag.uri = dragUri;
+  const dragY = useRef(new Animated.Value(0)).current;
+  const dragRef = useRef(null);        // { uri, from, cur, scroll0, dy, moveY, timer }
+  const scrollY = useRef(0), contentH = useRef(0), listH = useRef(0), rowH = useRef(70), shownLen = useRef(0);
+  const winH = useWindowDimensions().height;
+  const winHRef = useRef(winH); winHRef.current = winH;
+  const dragMove = (uri, to) => {
+    const mv = movingRef.current;
     if (!mv) return;
-    if (mv.plId) setPlaylists((p) => p.map((x) => (x.id === mv.plId ? { ...x, uris: shiftItem(x.uris, mv.uri, dir, (u) => u) } : x)));
-    else setTracks((p) => shiftItem(p, mv.uri, dir, (x) => x.uri));
-    Vibration.vibrate(8);
+    if (mv.plId) setPlaylists((p) => p.map((x) => (x.id === mv.plId ? { ...x, uris: placeItem(x.uris, uri, to, (u) => u) } : x)));
+    else setTracks((p) => placeItem(p, uri, to, (x) => x.uri));
   };
+  const dragUpdate = () => {
+    const d = dragRef.current;
+    if (!d) return;
+    const total = d.dy + (scrollY.current - d.scroll0); // finger travel plus how far the list scrolled meanwhile
+    const to = Math.max(0, Math.min(shownLen.current - 1, d.from + Math.round(total / rowH.current)));
+    if (to !== d.cur) { d.cur = to; dragMove(d.uri, to); Vibration.vibrate(6); }
+    dragY.setValue(total - (d.cur - d.from) * rowH.current); // the row itself has already moved to d.cur, so only the remainder is a visual offset
+  };
+  const edgeStep = () => {
+    const d = dragRef.current;
+    if (!d) return 0;
+    const top = 150, bot = winHRef.current - 190;
+    if (d.moveY < top) return -Math.min(24, (top - d.moveY) / 6 + 2);
+    if (d.moveY > bot) return Math.min(24, (d.moveY - bot) / 6 + 2);
+    return 0;
+  };
+  const stopScroll = () => { const d = dragRef.current; if (d && d.timer) { clearInterval(d.timer); d.timer = null; } };
+  const scrollTick = () => {
+    const step = edgeStep();
+    if (!step) { stopScroll(); return; }
+    const next = Math.max(0, Math.min(Math.max(0, contentH.current - listH.current), scrollY.current + step));
+    if (next !== scrollY.current) {
+      scrollY.current = next;
+      if (listRef.current) listRef.current.scrollToOffset({ offset: next, animated: false });
+      dragUpdate();
+    }
+  };
+  const onDragStart = useCallback((uri, pos) => {
+    stopScroll();
+    dragRef.current = { uri, from: pos, cur: pos, scroll0: scrollY.current, dy: 0, moveY: 0, timer: null };
+    dragY.setValue(0);
+    setDragUri(uri);
+    Vibration.vibrate(8);
+  }, []);
+  const onDragMove = useCallback((dy, moveY) => {
+    const d = dragRef.current;
+    if (!d) return;
+    d.dy = dy; d.moveY = moveY;
+    dragUpdate();
+    if (edgeStep() && !d.timer) d.timer = setInterval(scrollTick, 16);
+  }, []);
+  const onDragEnd = useCallback(() => {
+    stopScroll();
+    dragRef.current = null;
+    dragY.setValue(0);
+    setDragUri(null);
+  }, []);
+  const onRowLayout = useCallback((e) => { const h = e.nativeEvent.layout.height; if (h > 20) rowH.current = h; }, []);
   const openNewPlaylist = (uri) => { setNameText(''); setNameDlg({ mode: 'new', uri }); };
   const submitName = () => {
     const name = nameText.trim();
@@ -1602,6 +1674,7 @@ function Player() {
     if (az) list = [...list].sort((a, b) => a.name.localeCompare(b.name));
     return list;
   }, [tracks, playlists, tab, group, q, az]);
+  shownLen.current = shown.length;
   const groupsList = useMemo(() => {
     if (!grouping) return [];
     if (tab === 'playlists') {
@@ -1665,8 +1738,8 @@ function Player() {
       { label: 'Add to playlist', value: '›', onPress: () => setPicker({ uri: t.uri }) },
     ];
     items.push({ label: 'Lyrics', value: '›', onPress: () => setLyricsFor(t) });
-    if (sheet.plId) items.push({ label: 'Reorder', onPress: () => setMoving({ uri: t.uri, plId: sheet.plId }) });
-    else if (tab === 'all' && !group && !q && !az) items.push({ label: 'Reorder', onPress: () => setMoving({ uri: t.uri, plId: null }) });
+    if (sheet.plId) items.push({ label: 'Reorder', onPress: () => (q ? flash('Clear the search to reorder') : setMoving({ plId: sheet.plId })) });
+    else if (tab === 'all' && !group && !q && !az) items.push({ label: 'Reorder', onPress: () => setMoving({ plId: null }) });
     if (sheet.plId) items.push({ label: 'Remove from this playlist', onPress: () => toggleInPlaylist(sheet.plId, t.uri) });
     items.push({ label: t.fav ? 'Remove from favorites' : 'Add to favorites', onPress: () => toggleFav(sheet.i) });
     items.push({ label: 'Remove from library', danger: true, onPress: () => remove(sheet.i) });
@@ -1709,9 +1782,11 @@ function Player() {
     <Enter i={ri}>
       {item.isGroup
         ? <GroupRow item={item} gtype={gtype} onOpen={openGroup} onMore={onMoreGroup} />
-        : <SongRow item={item} on={item.i === index} eq={item.i === index && playing && !statsOpen && !lyricsFor} mv={!!moving && moving.uri === item.uri} accent={accent} plId={plGroup ? plGroup.id : null} onPlay={onPlay} onMore={onMoreSong} onFav={toggleFav} />}
+        : <Animated.View onLayout={moving ? onRowLayout : undefined} style={dragUri === item.uri ? { transform: [{ translateY: dragY }] } : null}>
+            <SongRow item={item} on={item.i === index} eq={item.i === index && playing && !statsOpen && !lyricsFor} mv={!!dragUri && dragUri === item.uri} ro={!!moving} pos={ri} accent={accent} plId={plGroup ? plGroup.id : null} onPlay={onPlay} onMore={onMoreSong} onFav={toggleFav} onDS={onDragStart} onDM={onDragMove} onDE={onDragEnd} />
+          </Animated.View>}
     </Enter>
-  ), [gtype, index, playing, statsOpen, lyricsFor, accent, plGroup && plGroup.id, moving && moving.uri]);
+  ), [gtype, index, playing, statsOpen, lyricsFor, accent, plGroup && plGroup.id, !!moving, dragUri]);
   // leaving the list being reordered ends reorder mode
   useEffect(() => { setMoving(null); }, [tab, group, q, az]);
 
@@ -1727,6 +1802,12 @@ function Player() {
               ref={listRef}
               data={grouping ? groupsList : shown}
               keyExtractor={keyOf}
+              scrollEnabled={!dragUri}
+              scrollEventThrottle={16}
+              onScroll={(e) => { scrollY.current = e.nativeEvent.contentOffset.y; }}
+              onContentSizeChange={(w, h) => { contentH.current = h; }}
+              onLayout={(e) => { listH.current = e.nativeEvent.layout.height; }}
+              CellRendererComponent={Cell}
               initialNumToRender={10}
               maxToRenderPerBatch={8}
               windowSize={7}
@@ -1841,12 +1922,8 @@ function Player() {
         <UpdateModal upd={upd} accent={accent} onClose={() => setUpd(null)} />
         {moving && (
           <Glass style={s.mvBar}>
-            <Text style={s.mvT} numberOfLines={1}>Moving: {(tracks.find((x) => x.uri === moving.uri) || {}).name || ''}</Text>
+            <Text style={s.mvT}>Drag ≡ to move any song</Text>
             <View style={s.mvRow}>
-              <Tap onPress={() => moveSong('top')} style={s.mvBtn}><Text style={s.mvBtnT}>⤒ Top</Text></Tap>
-              <Tap onPress={() => moveSong('up')} style={s.mvBtn}><Text style={s.mvBtnT}>▲ Up</Text></Tap>
-              <Tap onPress={() => moveSong('down')} style={s.mvBtn}><Text style={s.mvBtnT}>▼ Down</Text></Tap>
-              <Tap onPress={() => moveSong('bottom')} style={s.mvBtn}><Text style={s.mvBtnT}>⤓ End</Text></Tap>
               <Tap onPress={() => setMoving(null)} style={[s.mvBtn, { backgroundColor: accent }]}><Text style={s.mvBtnT}>Done</Text></Tap>
             </View>
           </Glass>
@@ -2029,6 +2106,8 @@ const s = StyleSheet.create({
   search: { marginTop: 14, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.1)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', color: '#fff' },
   empty: { color: 'rgba(255,255,255,0.55)', textAlign: 'center', marginTop: 30, paddingHorizontal: 20 },
   row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, paddingHorizontal: 12, marginVertical: 4, borderRadius: 18, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.08)' },
+  handle: { paddingHorizontal: 12, paddingVertical: 10, marginLeft: 4 },
+  handleT: { color: 'rgba(255,255,255,0.75)', fontSize: 24, lineHeight: 26 },
   thumb: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   thumbT: { color: 'rgba(255,255,255,0.9)', fontSize: 20 },
   rowMid: { flex: 1, marginLeft: 12 },
