@@ -764,9 +764,12 @@ const keyOf = (x) => (x.isGroup ? 'g:' + (x.fkey != null ? x.fkey : x.gkey) : x.
 /* ---------- folders: where each song came from ---------- */
 // A song imported from a folder remembers its source URI (content://…/tree/<root>/document/<root>/<sub>/<file>).
 // The folder is the part of the document path before the file name. Songs added one by one (no folder path) get ''.
+// On desktop the source is a plain file:// URI, and the folder is the path before the file name.
 const dirOf = (src) => {
   try {
     const d = decodeURIComponent(String(src || ''));
+    // desktop: plain file:// URIs, the folder is simply the path before the file name
+    if (/^file:\/\//i.test(d)) { const p = d.replace(/^file:\/\//i, ''); const i = p.lastIndexOf('/'); return i > 0 ? p.slice(0, i) : ''; }
     const m = d.indexOf('/document/');
     if (m < 0) return '';
     const doc = d.slice(m + 10);
@@ -785,6 +788,7 @@ const dirLabel = (dir) => {
 const rootOf = (uri) => {
   try {
     const d = decodeURIComponent(String(uri || ''));
+    if (/^file:\/\//i.test(d)) return d.replace(/^file:\/\//i, '').replace(/\/+$/, ''); // desktop folder
     const a = d.indexOf('/tree/');
     if (a < 0) return '';
     const rest = d.slice(a + 6);
