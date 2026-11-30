@@ -439,7 +439,7 @@ const UpdateModal = ({ upd, accent, onClose }) => {
   const notes = String(upd.notes || '').replace(/\r/g, '').replace(/^ {0,3}[#>]+ ?/gm, '').replace(/[*`]/g, '').trim().slice(0, 700);
   const mb = upd.size ? ` · ${(upd.size / 1048576).toFixed(1)} MB` : '';
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={busy ? () => {} : onClose}>
+    <Modal hardwareAccelerated visible transparent animationType="fade" onRequestClose={busy ? () => {} : onClose}>
       <View style={s.updBack}>
         <Glass intensity={80} style={{ borderRadius: 28, width: '100%', maxWidth: 380, padding: 22 }}>
           <Text style={s.updKick}>UPDATE AVAILABLE</Text>
@@ -520,11 +520,12 @@ const RankRow = ({ n, title, sub, right }) => (
 const StatsSheet = React.memo(({ visible, onClose, accent, libUris }) => {
   const [S, setS] = useState(null);
   const [full, setFull] = useState(null); // 'songs' | 'artists' | null
+  const [lim, setLim] = useState(40); // rows of the full lists drawn so far (up to 300); more are added while scrolling, so opening them is instant
   const sc = useRef(null);
-  const openFull = (k) => { setFull(k); sc.current && sc.current.scrollTo({ y: 0, animated: false }); };
+  const openFull = (k) => { setFull(k); setLim(40); sc.current && sc.current.scrollTo({ y: 0, animated: false }); };
   const winH = useWindowDimensions().height;
   useEffect(() => {
-    if (!visible) { setS(null); setFull(null); return; }
+    if (!visible) { setS(null); setFull(null); setLim(40); return; }
     let on = true;
     const refresh = () => on && setS((prev) => { const n = summarize(); return prev && prev.totalMs === n.totalMs && prev.plays === n.plays && prev.today === n.today ? prev : n; });
     loadStats().then(refresh);
@@ -538,7 +539,7 @@ const StatsSheet = React.memo(({ visible, onClose, accent, libUris }) => {
     { text: 'Reset', style: 'destructive', onPress: () => resetStats() },
   ]);
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal hardwareAccelerated visible transparent animationType="slide" onRequestClose={onClose}>
       <View style={s.sheetBack}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
         <View style={s.sheet}>
@@ -550,12 +551,12 @@ const StatsSheet = React.memo(({ visible, onClose, accent, libUris }) => {
               </View>
               <Tap onPress={onClose} hitSlop={10}><Text style={s.back}>Done</Text></Tap>
             </View>
-            <ScrollView ref={sc} style={{ maxHeight: Math.min(560, winH * 0.75) }} nestedScrollEnabled bounces overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: 28 }}>
+            <ScrollView ref={sc} scrollEventThrottle={100} onScroll={full ? (e) => { const m = e.nativeEvent; if (m.contentOffset.y + m.layoutMeasurement.height > m.contentSize.height - 500) setLim((l) => (l >= 300 ? l : l + 40)); } : undefined} style={{ maxHeight: Math.min(560, winH * 0.75) }} nestedScrollEnabled bounces overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: 28 }}>
               {!S ? <Text style={s.stEmpty}>Loading…</Text> : full ? <View>
                 <Text style={s.stKick}>{full === 'songs' ? `${S.allSongs.length} SONGS  ·  MOST LISTENED FIRST` : `${S.allArtists.length} ARTISTS  ·  MOST LISTENED FIRST`}</Text>
                 {full === 'songs'
-                  ? S.allSongs.slice(0, 300).map((t, i) => <RankRow key={t.id} n={i + 1} title={t.name} sub={t.artist || 'Unknown artist'} right={`${fmtDur(t.ms)}  ·  ${t.plays}×`} />)
-                  : S.allArtists.slice(0, 300).map((a, i) => <RankRow key={a.name} n={i + 1} title={a.name} sub={plural(a.songs, 'song')} right={`${fmtDur(a.ms)}  ·  ${a.plays}×`} />)}
+                  ? S.allSongs.slice(0, Math.min(300, lim)).map((t, i) => <RankRow key={t.id} n={i + 1} title={t.name} sub={t.artist || 'Unknown artist'} right={`${fmtDur(t.ms)}  ·  ${t.plays}×`} />)
+                  : S.allArtists.slice(0, Math.min(300, lim)).map((a, i) => <RankRow key={a.name} n={i + 1} title={a.name} sub={plural(a.songs, 'song')} right={`${fmtDur(a.ms)}  ·  ${a.plays}×`} />)}
               </View> : <View>
               <Text style={s.stKick}>TOTAL LISTENING TIME</Text>
               <Text style={[s.stBig, { color: accent }]}>{fmtDur(S.totalMs)}</Text>
@@ -612,6 +613,13 @@ const StatsSheet = React.memo(({ visible, onClose, accent, libUris }) => {
     </Modal>
   );
 });
+
+// One line of timed lyrics. Memoised: the sheet updates every time the sung line changes, and only the lines whose state changed redraw.
+const LrcLine = React.memo(({ i, t, text, mode, onSeek, onLay }) => (
+  <Pressable onPress={() => onSeek(t)} onLayout={(e) => onLay(i, e.nativeEvent.layout.y)}>
+    <Text style={[s.lrcLine, mode === 2 ? s.lrcOn : mode === 1 ? s.lrcPast : null, !text && { opacity: 0.4 }]}>{text || '♪'}</Text>
+  </Pressable>
+));
 
 // Lyrics: read from the song's own tags, or found online (LRCLIB). Either way they are a small text file next to the song.
 // onFind(track) looks the song up online and resolves { status, text }, see lyrics.js. `auto`: search by itself when the song has none yet.
@@ -689,11 +697,19 @@ const LyricsSheet = React.memo(({ track, onClose, onFind, auto }) => {
       if (at && at.id === track.uri) { await TrackPlayer.seekTo(ms / 1000); holdUntil.current = 0; progForce(); }
     } catch (e) {}
   };
+  const seekRef = useRef(null); seekRef.current = seekTo;
+  const seekLine = useCallback((ms) => seekRef.current && seekRef.current(ms), []);
+  const winRef = useRef(winH); winRef.current = winH;
+  const layLine = useCallback((i, y) => {
+    ys.current[i] = y;
+    // opened mid-song: the line was current before it was measured, so put the view on it now (no animation)
+    if (i === curRef.current && !placed.current && scroller.current) { placed.current = true; scroller.current.scrollTo({ y: Math.max(0, y - winRef.current * 0.18), animated: false }); }
+  }, []);
   if (!track) return null;
   const again = (label) => <Tap onPress={() => run.current && run.current()} style={{ marginTop: 6 }}><Text style={[s.setL, { fontWeight: '700' }]}>{label}</Text></Tap>;
   const holdScroll = () => { holdUntil.current = Date.now() + 4000; };
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal hardwareAccelerated visible transparent animationType="slide" onRequestClose={onClose}>
       <View style={s.sheetBack}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
         <View style={s.sheet}>
@@ -708,15 +724,7 @@ const LyricsSheet = React.memo(({ track, onClose, onFind, auto }) => {
             <ScrollView ref={scroller} onScrollBeginDrag={holdScroll} onMomentumScrollBegin={holdScroll} scrollEventThrottle={64}
               style={{ maxHeight: synced && phase === 'shown' ? winH * 0.7 : Math.min(560, winH * 0.75) }} nestedScrollEnabled bounces overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: synced && phase === 'shown' ? winH * 0.3 : 28 }}>
               {phase === 'shown' ? (synced ? <View>
-                {lines.map((l, i) => (
-                  <Pressable key={i} onPress={() => seekTo(l.t)} onLayout={(e) => {
-                    ys.current[i] = e.nativeEvent.layout.y;
-                    // opened mid-song: the line was current before it was measured, so put the view on it now (no animation)
-                    if (i === curRef.current && !placed.current && scroller.current) { placed.current = true; scroller.current.scrollTo({ y: Math.max(0, e.nativeEvent.layout.y - winH * 0.18), animated: false }); }
-                  }}>
-                    <Text style={[s.lrcLine, i === cur ? s.lrcOn : i < cur ? s.lrcPast : null, !l.text && { opacity: 0.4 }]}>{l.text || '♪'}</Text>
-                  </Pressable>
-                ))}
+                {lines.map((l, i) => <LrcLine key={i} i={i} t={l.t} text={l.text} mode={i === cur ? 2 : i < cur ? 1 : 0} onSeek={seekLine} onLay={layLine} />)}
                 {online && <Text style={s.lyricsSrc}>Lyrics from LRCLIB</Text>}
               </View> : <View>
                 <Text style={s.lyrics} selectable>{stripTimestamps(text)}</Text>
@@ -737,7 +745,7 @@ const LyricsSheet = React.memo(({ track, onClose, onFind, auto }) => {
 
 // Bottom sheet of actions. Each action closes the sheet first, then runs (so any follow-up modal opens cleanly).
 const ActionSheet = ({ data, onClose }) => !data ? null : (
-  <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+  <Modal hardwareAccelerated visible transparent animationType="slide" onRequestClose={onClose}>
     <Pressable style={s.sheetBack} onPress={onClose}>
       <Pressable style={s.sheet} onPress={() => {}}>
         <Glass intensity={70} style={{ borderTopLeftRadius: 26, borderTopRightRadius: 26, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, overflow: 'hidden' }}>
@@ -1512,8 +1520,10 @@ function Player() {
 
   // Automatic backups sheet.
   const openBackups = async () => {
-    const [list] = await Promise.all([listSnapshots(), refreshAb()]);
-    setSheet({ type: 'backups', list });
+    setSheet({ type: 'backups', list: [] }); // open straight away, the list fills in a moment later
+    refreshAb();
+    const list = await listSnapshots();
+    setSheet((p) => (p && p.type === 'backups' ? { ...p, list } : p));
   };
   const backupNow = async () => {
     flash('Backing up…');
@@ -1842,7 +1852,7 @@ function Player() {
           </Glass>
         )}
         <MiniPlayer cur={cur} playing={playing} accent={accent} onToggle={toggle} onPrev={prev} onNext={() => next(false)} onOpen={() => listRef.current && listRef.current.scrollToOffset({ offset: 0, animated: true })} />
-      <Modal visible={settings} transparent animationType="slide" onRequestClose={() => setSettings(false)}>
+      <Modal hardwareAccelerated visible={settings} transparent animationType="slide" onRequestClose={() => setSettings(false)}>
         <Pressable style={s.sheetBack} onPress={() => setSettings(false)}>
           <Pressable style={s.sheet} onPress={() => {}}>
             <Glass intensity={70} style={{ borderTopLeftRadius: 26, borderTopRightRadius: 26, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, overflow: 'hidden' }}>
@@ -1890,7 +1900,7 @@ function Player() {
         </Pressable>
       </Modal>
       <ActionSheet data={sheetData()} onClose={() => setSheet(null)} />
-      <Modal visible={!!picker} transparent animationType="slide" onRequestClose={() => setPicker(null)}>
+      <Modal hardwareAccelerated visible={!!picker} transparent animationType="slide" onRequestClose={() => setPicker(null)}>
         <Pressable style={s.sheetBack} onPress={() => setPicker(null)}>
           <Pressable style={s.sheet} onPress={() => {}}>
             <Glass intensity={70} style={{ borderTopLeftRadius: 26, borderTopRightRadius: 26, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, overflow: 'hidden' }}>
@@ -1910,7 +1920,7 @@ function Player() {
           </Pressable>
         </Pressable>
       </Modal>
-      <Modal visible={!!nameDlg} transparent animationType="fade" onRequestClose={() => setNameDlg(null)}>
+      <Modal hardwareAccelerated visible={!!nameDlg} transparent animationType="fade" onRequestClose={() => setNameDlg(null)}>
         <Pressable style={[s.sheetBack, { justifyContent: 'flex-start', paddingTop: 110, paddingHorizontal: 24 }]} onPress={() => setNameDlg(null)}>
           <Pressable onPress={() => {}}>
             <Glass intensity={70} style={{ borderRadius: 22, padding: 20 }}>
@@ -1926,7 +1936,7 @@ function Player() {
       </Modal>
       <StatsSheet visible={statsOpen} onClose={closeStats} accent={accent} libUris={libUris} />
       <LyricsSheet track={lyricsFor} onClose={closeLyrics} onFind={lookupLyrics} auto={onlineLyrics} />
-      <Modal visible={menu} transparent animationType="fade" onRequestClose={() => setMenu(false)}>
+      <Modal hardwareAccelerated visible={menu} transparent animationType="fade" onRequestClose={() => setMenu(false)}>
         <Pressable style={{ flex: 1 }} onPress={() => setMenu(false)}>
           <View style={s.menu}>
             <Glass style={{ borderRadius: 16, overflow: 'hidden' }}>
