@@ -122,7 +122,7 @@ async function doRun(backup, force) {
       out.error = 'Backup folder unavailable. Choose it again';
       await saveCfg({ error: out.error });
     }
-  } else if (c.folderUri) out.folder = c.error ? false : null;
+  } else if (c.folderUri) out.folder = !c.error; // folder set but not due: its last copy is still current (null is reserved for "no folder set")
   return out;
 }
 
