@@ -71,7 +71,7 @@ export async function checkForUpdate() {
   try { res = await viaApi(); } catch (e) { apiErr = e; }
   if (!res || !res.rel) {
     // API failed, was rate limited, or found nothing usable: try the plain website before giving up.
-    try { const w = await viaWeb(); if (w.rel || !res) res = w; } catch (e) { if (!res) throw apiErr || e; }
+    try { const w = await viaWeb(); if (w.rel || !res || (res.status !== 200 && w.status === 200)) res = w; } catch (e) { if (!res) throw apiErr || e; }
   }
   if (res.rel) return { ...res.rel, available: isNewer(res.rel.version, CURRENT) };
   if (res.status === 404) return { available: false, none: true, status: 404 };
