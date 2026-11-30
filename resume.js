@@ -29,7 +29,7 @@ export async function saveResume(force) {
     // (an unreadable resume file means the song restarts from the beginning)
     await writeAtomic(RESUME, JSON.stringify({ id: t.id, pos, dur: Math.round((p.duration || 0) * 1000), t: now }));
     lastId = t.id; lastPos = pos;
-  } catch (e) { /* ignore */ }
+  } catch (e) { lastWrite = prevWrite; /* failed write: don't hold off the retry */ }
 }
 
 export async function readResume() {
