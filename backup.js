@@ -50,7 +50,7 @@ export const isEmptyBackup = (b) => !(b.playlists && b.playlists.length) && !(b.
 
 // Merge stat entries that end up under the same id (e.g. the same song played from two copies).
 function addTrackStats(into, id, t) {
-  const a = into[id];
+  const a = Object.prototype.hasOwnProperty.call(into, id) ? into[id] : null; // own keys only: an id like "constructor" must not hit Object.prototype
   if (!a) { into[id] = { ...t }; return; }
   a.ms += t.ms; a.plays += t.plays;
   if ((t.last || 0) > (a.last || 0)) { a.last = t.last; a.name = t.name; a.artist = t.artist; a.album = t.album; }
@@ -74,7 +74,7 @@ function cleanStats(s) {
 function rekeyStats(stats, map) {
   const s = cleanStats(stats);
   const tracks = {};
-  for (const id of Object.keys(s.tracks)) addTrackStats(tracks, map[id] || id, s.tracks[id]);
+  for (const id of Object.keys(s.tracks)) addTrackStats(tracks, Object.prototype.hasOwnProperty.call(map, id) && map[id] ? map[id] : id, s.tracks[id]);
   return { ...s, tracks: collapseTracks(tracks).tracks }; // one entry per song
 }
 
