@@ -56,14 +56,21 @@ export const load = () => loadP || (loadP = (async () => {
   if (dedupe()) { dirty = true; save(true); }
 })());
 
+let inflight = null; // the write in progress, so a forced save can wait for it instead of silently doing nothing
 const save = async (force) => {
+  if (writing) { // forced saves (leaving the app, restore) must really finish: wait for the running write, then write again if more changed
+    if (force) { await inflight; return save(true); }
+    return;
+  }
   if (!dirty) return;
   const now = Date.now();
-  if (writing) { if (force) setTimeout(() => save(true), 500); return; }
   if (!force && now - lastSave < 30000) return;
   writing = true; dirty = false; lastSave = now;
-  try { await writeAtomic(FILE, JSON.stringify(data)); } catch (e) { dirty = true; }
-  writing = false;
+  inflight = (async () => {
+    try { await writeAtomic(FILE, JSON.stringify(data)); } catch (e) { dirty = true; }
+    writing = false;
+  })();
+  await inflight;
 };
 
 const toCur = (t) => (t ? { id: t.id, name: t.title || 'Unknown', artist: t.artist && t.artist !== 'Unknown artist' ? t.artist : '', album: t.album || '' } : null);
