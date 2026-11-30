@@ -51,7 +51,9 @@ export const primaryArtist = (s) => String(s || '').split(/\s*(?:,|;|&|\bfeat\.?
 const norm = (s) => {
   let v = String(s || '').toLowerCase();
   try { v = v.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) { /* no normalize: keep as is */ }
-  return v.replace(/[^a-z0-9\u00c0-\uffff]+/g, '');
+  // The catch-all range below also covers typographic punctuation (curly quotes, en/em dashes, ellipsis, CJK punctuation),
+  // so "Don’t" would not equal "Don't" and the lyrics lookup missed any song whose tags use them. Drop those first.
+  return v.replace(/[\u2000-\u206f\u3000-\u303f]+/g, '').replace(/[^a-z0-9\u00c0-\uffff]+/g, '');
 };
 
 // The info tags a .lrc file can start with ([ar:Artist], [offset:+100] ...). Only these are dropped: this also runs on plain
