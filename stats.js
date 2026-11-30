@@ -92,10 +92,10 @@ const flush = (now = Date.now()) => {
     }
     const t = data.tracks[cur.id] || (data.tracks[cur.id] = { name: cur.name, artist: cur.artist, album: cur.album, ms: 0, plays: 0 });
     t.name = cur.name; t.artist = cur.artist; t.album = cur.album;
-    t.ms += d; t.last = now;
+    t.ms = (t.ms || 0) + d; t.last = now;
     sess.ms += d;
     if (!sess.counted && sess.ms >= Math.min(PLAY_MS, sess.dur ? sess.dur * 0.5 : PLAY_MS)) {
-      sess.counted = true; t.plays += 1; data.plays += 1;
+      sess.counted = true; t.plays = (t.plays || 0) + 1; data.plays += 1;
     }
   }
   dirty = true;
