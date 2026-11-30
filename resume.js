@@ -16,14 +16,15 @@ export const suspendResume = (v) => { suspended = v; };
 export async function saveResume(force) {
   const now = Date.now();
   if (suspended || (!force && now - lastWrite < 3000)) return;
+  const prevWrite = lastWrite;
   lastWrite = now;
   try {
     const t = await TrackPlayer.getActiveTrack();
-    if (!t) return; // nothing loaded: keep whatever was saved before
+    if (!t) { lastWrite = prevWrite; return; } // nothing loaded: keep whatever was saved before, and don't let this empty check hold off the next real save
     const p = await TrackPlayer.getProgress();
-    if (suspended) return;
+    if (suspended) { lastWrite = prevWrite; return; }
     const pos = Math.round((p.position || 0) * 1000);
-    if (t.id === lastId && Math.abs(pos - lastPos) < 500) return; // nothing moved (paused): skip the pointless write
+    if (t.id === lastId && Math.abs(pos - lastPos) < 500) { lastWrite = prevWrite; return; } // nothing moved (paused): skip the pointless write
     // atomic: this file is rewritten every few seconds, so the app being closed mid-write must never leave a torn file
     // (an unreadable resume file means the song restarts from the beginning)
     await writeAtomic(RESUME, JSON.stringify({ id: t.id, pos, dur: Math.round((p.duration || 0) * 1000), t: now }));
