@@ -71,9 +71,14 @@ export const stripTimestamps = (s) => String(s || '').split(/\r?\n/)
 export function parseLrc(src) {
   const out = [];
   let offset = 0;
-  for (const raw of String(src || '').split(/\r?\n/)) {
+  const lines = String(src || '').split(/\r?\n/);
+  // the offset applies to the whole file, wherever the tag sits (read it first, so lines above it are shifted too)
+  for (const raw of lines) {
     const om = /^\s*\[offset:\s*([+-]?\d+)\s*\]/i.exec(raw);
-    if (om) { offset = parseInt(om[1], 10) || 0; continue; }
+    if (om) { offset = parseInt(om[1], 10) || 0; break; }
+  }
+  for (const raw of lines) {
+    if (/^\s*\[offset:/i.test(raw)) continue;
     const stamps = [];
     let rest = raw;
     let m;
