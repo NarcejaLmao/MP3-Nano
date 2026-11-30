@@ -36,9 +36,10 @@ const BASE = 'https://lrclib.net/api';
 const CLIENT = 'MP3 Nano (https://github.com/NarcejaLmao/MP3-Nano)';
 const HEADERS = { Accept: 'application/json', 'Lrclib-Client': CLIENT, 'User-Agent': CLIENT };
 
-// "01 - Song (Official Video) [HD]" -> "Song". Versions that are really different songs ("Live", "Remix") are left alone.
+// "01 - Song (Official Video) [HD]" -> "Song". Versions that are really different songs ("Live", "Remix", "Acoustic" ...) are left alone,
+// even when the bracket also holds a word that would normally be dropped, like "(Clean Bandit Remix)" or "(Official Remix)".
 export const cleanTitle = (s) => String(s || '')
-  .replace(/[\(\[][^)\]]*\b(official|lyrics?|video|audio|visuali[sz]er|hd|hq|4k|remaster(?:ed)?|explicit|clean)\b[^)\]]*[\)\]]/gi, ' ')
+  .replace(/[\(\[](?![^)\]]*\b(?:remix|mix|live|acoustic|cover|karaoke|instrumental)\b)[^)\]]*\b(official|lyrics?|video|audio|visuali[sz]er|hd|hq|4k|remaster(?:ed)?|explicit|clean)\b[^)\]]*[\)\]]/gi, ' ')
   .replace(/[\(\[]\s*(?:feat|ft|featuring)\b[^)\]]*[\)\]]/gi, ' ')
   .replace(/\s+-\s+(?:\d{4}\s+)?remaster(?:ed)?\b.*$/i, '')
   .replace(/^\s*\d{1,3}\s*[-._)]\s+/, '')
