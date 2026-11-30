@@ -71,7 +71,9 @@ const base = (n) => n.replace(/\.json$/i, '');
 async function pruneFolder(dirUri) {
   try {
     const files = await SAF.readDirectoryAsync(dirUri);
-    const mine = files.map((u) => ({ u, n: decodeURIComponent(u).split(/[\/:]/).pop() })).filter((x) => AUTO_RE.test(x.n)).sort((a, b) => (base(a.n) < base(b.n) ? 1 : -1)); // newest first
+    // a uri with a stray "%" makes decodeURIComponent throw, which used to abort the whole clean-up (the folder then grew forever): decode each one safely
+    const dec = (u) => { try { return decodeURIComponent(u); } catch (e) { return u; } };
+    const mine = files.map((u) => ({ u, n: dec(u).split(/[\/:]/).pop() })).filter((x) => AUTO_RE.test(x.n)).sort((a, b) => (base(a.n) < base(b.n) ? 1 : base(a.n) > base(b.n) ? -1 : 0)); // newest first
     for (const x of mine.slice(KEEP_FOLDER)) await FileSystem.deleteAsync(x.u, { idempotent: true });
   } catch (e) { /* best effort */ }
 }
