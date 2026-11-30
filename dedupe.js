@@ -56,8 +56,8 @@ export function makeSeen(tracks) {
     if (t.src) srcs.add(normSrc(t.src));
   }
   return {
-    has: (key, src) => keys.has(normKey(key)) || (!!src && srcs.has(normSrc(src))),
-    add: (key, src) => { keys.add(normKey(key)); fps.add(normKey(key)); if (src) srcs.add(normSrc(src)); },
+    has: (key, src) => (!!normKey(key) && keys.has(normKey(key))) || (!!src && srcs.has(normSrc(src))),
+    add: (key, src) => { if (normKey(key)) { keys.add(normKey(key)); fps.add(normKey(key)); } if (src) srcs.add(normSrc(src)); }, // an empty key must never be stored, or every later file with no key would look like a duplicate
     hasFp: (fp) => !!fp && fps.has(normKey(fp)),
     addFp: (fp) => { if (fp) fps.add(normKey(fp)); },
   };
