@@ -57,7 +57,7 @@ export function makeSeen(tracks) {
   }
   return {
     has: (key, src) => keys.has(normKey(key)) || (!!src && srcs.has(normSrc(src))),
-    add: (key, src) => { keys.add(normKey(key)); if (src) srcs.add(normSrc(src)); },
+    add: (key, src) => { keys.add(normKey(key)); fps.add(normKey(key)); if (src) srcs.add(normSrc(src)); },
     hasFp: (fp) => !!fp && fps.has(normKey(fp)),
     addFp: (fp) => { if (fp) fps.add(normKey(fp)); },
   };
