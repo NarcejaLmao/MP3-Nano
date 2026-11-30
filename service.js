@@ -6,7 +6,7 @@ module.exports = async function () {
   TrackPlayer.addEventListener(Event.RemotePlay, () => TrackPlayer.play());
   TrackPlayer.addEventListener(Event.RemotePause, () => TrackPlayer.pause());
   TrackPlayer.addEventListener(Event.RemoteStop, () => TrackPlayer.stop());
-  TrackPlayer.addEventListener(Event.RemoteNext, () => TrackPlayer.skipToNext().catch(() => TrackPlayer.skip(0).catch(() => {})));
+  TrackPlayer.addEventListener(Event.RemoteNext, () => TrackPlayer.skipToNext().catch(() => TrackPlayer.skip(0).then(() => TrackPlayer.play()).catch(() => {})));
   TrackPlayer.addEventListener(Event.RemotePrevious, async () => {
     // same behaviour as the in-app button: restart the song if it is well in, otherwise go back (wrapping to the last song)
     try {
