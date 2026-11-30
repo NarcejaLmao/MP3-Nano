@@ -1050,7 +1050,7 @@ function Player() {
   const next = () => TrackPlayer.skipToNext().catch(() => TrackPlayer.skip(0).then(() => TrackPlayer.play()).catch(() => {}));
   const prev = async () => {
     const pr = await TrackPlayer.getProgress().catch(() => null);
-    if (pr && pr.position > 3) return TrackPlayer.seekTo(0);
+    if (pr && pr.position > 3) { await TrackPlayer.seekTo(0); saveResume(true); return; } // save once the seek landed, like the lock-screen button does
     try { await TrackPlayer.skipToPrevious(); } catch (e) {
       try { const q = await TrackPlayer.getQueue(); await TrackPlayer.skip(q.length - 1); await TrackPlayer.play(); } catch (e2) {}
     }
@@ -1058,7 +1058,7 @@ function Player() {
   const seekBy = async (ms) => {
     try {
       const { position, duration } = await TrackPlayer.getProgress();
-      if (duration) await TrackPlayer.seekTo(Math.max(0, Math.min(duration - 0.5, position + ms / 1000)));
+      if (duration) { await TrackPlayer.seekTo(Math.max(0, Math.min(duration - 0.5, position + ms / 1000))); saveResume(true); }
     } catch (e) {}
   };
   const applyShuffle = async (on) => {
