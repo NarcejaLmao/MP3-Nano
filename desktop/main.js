@@ -190,7 +190,8 @@ handle('fs:move', async (_e, from, to) => {
   await fsp.mkdir(path.dirname(b), { recursive: true });
   try { await fsp.rename(a, b); } catch (err) {
     if (err.code !== 'EXDEV') throw err;
-    await fsp.copyFile(a, b);
+    // across drives a rename isn't possible: copy, and if the copy fails don't leave a half-written file at the destination
+    try { await fsp.copyFile(a, b); } catch (e) { await fsp.unlink(b).catch(() => {}); throw e; }
     await fsp.unlink(a);
   }
 });
