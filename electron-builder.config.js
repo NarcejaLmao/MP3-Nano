@@ -3,6 +3,10 @@
 // Only the two targets below are made here; the .tar.gz is assembled by desktop/build.js from the unpacked folder.
 const path = require('path');
 
+// electron-builder does not expand ${env.X} in artifactName, so the arch label is resolved here in Node.
+// desktop/build.js sets MP3NANO_ARCH_LABEL (aarch64 or x86_64) before calling electron-builder.
+const archLabel = process.env.MP3NANO_ARCH_LABEL || 'aarch64';
+
 module.exports = {
   appId: 'com.mp3player.nano',
   productName: 'MP3 Nano',
@@ -26,5 +30,5 @@ module.exports = {
       StartupWMClass: 'MP3 Nano',
     },
   },
-  appImage: { artifactName: 'MP3-Nano-v${version}-linux-${env.MP3NANO_ARCH_LABEL}.${ext}' },
+  appImage: { artifactName: `MP3-Nano-v\${version}-linux-${archLabel}.\${ext}` },
 };
