@@ -15,6 +15,8 @@ const update = () => {
 if (typeof document !== 'undefined') document.addEventListener('visibilitychange', update);
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => { closing = true; update(); });
+  // the page can come back from the browser's back/forward cache: it is no longer closing then
+  window.addEventListener('pageshow', (e) => { if (e.persisted) { closing = false; update(); } });
   if (window.desktop && window.desktop.window) {
     window.desktop.window.onClosing(() => {
       closing = true;
