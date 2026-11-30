@@ -748,8 +748,8 @@ const ActionSheet = ({ data, onClose }) => !data ? null : (
             </View>
           </View>
           <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ paddingBottom: 24 }}>
-            {data.items.map((it) => (
-              <SRow key={it.label} label={it.label} value={it.value} danger={it.danger} onPress={() => { onClose(); setTimeout(it.onPress, 250); }} />
+            {data.items.map((it, n) => (
+              <SRow key={`${n}:${it.label}`} label={it.label} value={it.value} danger={it.danger} onPress={() => { onClose(); setTimeout(it.onPress, 250); }} />
             ))}
           </ScrollView>
         </Glass>
