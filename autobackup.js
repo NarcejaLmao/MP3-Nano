@@ -98,7 +98,8 @@ async function doRun(backup, force) {
   if (isEmptyBackup(backup)) return out;
   const now = Date.now();
   const sig = signature(backup);
-  const due = (last, lastSig) => force || !last || (sig !== lastSig && now - last >= MIN_GAP) || now - last >= STALE;
+  // a last-backup time in the future (the phone's clock was set back) would otherwise block every backup until the clock catches up
+  const due = (last, lastSig) => force || !last || last > now || (sig !== lastSig && now - last >= MIN_GAP) || now - last >= STALE;
   const text = JSON.stringify(backup);
   const name = `mp3-nano-auto-${stamp(new Date(now))}`;
 
