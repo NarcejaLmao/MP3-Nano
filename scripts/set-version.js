@@ -17,7 +17,7 @@ const appPath = path.join(root, 'app.json');
 const app = JSON.parse(fs.readFileSync(appPath, 'utf8'));
 app.expo.version = v;
 app.expo.android = { ...(app.expo.android || {}), versionCode: major * 1000000 + minor * 10000 + patch };
-fs.writeFileSync(appPath, JSON.stringify(app, null, 2));
+fs.writeFileSync(appPath, JSON.stringify(app, null, 2) + '\n');
 
 const pkgPath = path.join(root, 'package.json');
 const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
