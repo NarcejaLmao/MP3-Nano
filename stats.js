@@ -194,6 +194,7 @@ export const exportStats = async () => {
 
 export const importStats = async (d) => {
   await load();
+  if (!d || typeof d !== 'object') return; // a missing/invalid backup section must not throw, or wipe the stats already loaded
   data = { ...fresh(), ...d, days: d.days || {}, tracks: d.tracks || {} };
   dedupe(cur && cur.id);
   newSess();
