@@ -775,12 +775,14 @@ const keyOf = (x) => (x.isGroup ? 'g:' + (x.fkey != null ? x.fkey : x.gkey) : x.
 // On desktop the source is a plain file:// URI, and the folder is the path before the file name.
 const dirOf = (src) => {
   try {
-    const d = decodeURIComponent(String(src || ''));
+    const raw = String(src || '');
+    const d = decodeURIComponent(raw);
     // desktop: plain file:// URIs, the folder is simply the path before the file name
     if (/^file:\/\//i.test(d)) { const p = d.replace(/^file:\/\//i, ''); const i = p.lastIndexOf('/'); return i > 0 ? p.slice(0, i) : ''; }
-    const m = d.indexOf('/document/');
+    // split on the still-encoded URI: inside a document id a folder called "document" is "%2Fdocument%2F", only the real separator is a bare "/document/"
+    const m = raw.indexOf('/document/');
     if (m < 0) return '';
-    const doc = d.slice(m + 10);
+    const doc = decodeURIComponent(raw.slice(m + 10));
     const i = doc.lastIndexOf('/');
     return i < 0 ? '' : doc.slice(0, i);
   } catch (e) { return ''; }
@@ -795,13 +797,14 @@ const dirLabel = (dir) => {
 // the tree root of a saved folder, in the same form dirOf uses ("primary:Music")
 const rootOf = (uri) => {
   try {
-    const d = decodeURIComponent(String(uri || ''));
+    const raw = String(uri || '');
+    const d = decodeURIComponent(raw);
     if (/^file:\/\//i.test(d)) return d.replace(/^file:\/\//i, '').replace(/\/+$/, ''); // desktop folder
-    const a = d.indexOf('/tree/');
+    const a = raw.indexOf('/tree/');
     if (a < 0) return '';
-    const rest = d.slice(a + 6);
-    const b = rest.indexOf('/document/');
-    return b < 0 ? rest : rest.slice(0, b);
+    const rest = raw.slice(a + 6);
+    const b = rest.indexOf('/document/'); // on the encoded URI, as in dirOf
+    return decodeURIComponent(b < 0 ? rest : rest.slice(0, b));
   } catch (e) { return ''; }
 };
 const dragFlag = { uri: null }; // which row is being dragged; read by Cell so that row is drawn above its neighbours
