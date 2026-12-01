@@ -92,7 +92,7 @@ export function mergeStats(a, b) {
   for (const id of Object.keys(y.tracks)) {
     const t = y.tracks[id];
     const k = identity(t);
-    const at = tracks[id] ? id : (k && byIdent.get(k)) || null; // same id, or the same song under another id
+    const at = Object.prototype.hasOwnProperty.call(tracks, id) ? id : (k && byIdent.get(k)) || null; // same id (own keys only: an id like "constructor" must not hit Object.prototype), or the same song under another id
     if (!at) { tracks[id] = t; if (k) byIdent.set(k, id); continue; }
     const c = tracks[at];
     const newer = (t.last || 0) > (c.last || 0) ? t : c;
