@@ -25,7 +25,12 @@ export function dedupeTracks(list) {
     const at = byUri.has(t.uri) ? byUri.get(t.uri) : (k && byKey.has(k) ? byKey.get(k) : -1);
     if (at >= 0) {
       if (t.fav && !kept[at].fav) kept[at] = { ...kept[at], fav: true };
-      if (t.uri !== kept[at].uri) { uriMap[t.uri] = kept[at].uri; dropped.push(t); }
+      if (t.uri !== kept[at].uri) {
+        // remember the dropped copy's URI too, so a later entry with that same URI (and no key) is recognised as a duplicate
+        // instead of being kept and left pointing at a file that is about to be deleted
+        byUri.set(t.uri, at);
+        if (!(t.uri in uriMap)) { uriMap[t.uri] = kept[at].uri; dropped.push(t); }
+      }
       continue;
     }
     byUri.set(t.uri, kept.length);
