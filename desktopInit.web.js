@@ -8,7 +8,9 @@
   const abortError = () => { try { return new DOMException('The operation was aborted.', 'AbortError'); } catch (e) { const x = new Error('Aborted'); x.name = 'AbortError'; return x; } };
 
   window.fetch = function (input, init) {
-    const opts = init || {};
+    const req = typeof Request !== 'undefined' && input instanceof Request ? input : null;
+    // fetch(new Request(url, { method, headers, signal })) carries its settings on the Request; init overrides them
+    const opts = { ...(req ? { method: req.method, headers: req.headers, signal: req.signal } : {}), ...(init || {}) };
     const url = typeof input === 'string' ? input : (input && input.url) || String(input);
     if (!/^https?:\/\//i.test(url)) return original(input, init);
     return new Promise((resolve, reject) => {
