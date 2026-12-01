@@ -248,6 +248,7 @@ const TrackPlayer = {
   },
   async stop() {
     wantPlay = false;
+    pendingSeek = null; // a seek queued before the file loaded must not survive a stop, or the next play jumps to it instead of 0:00
     if (audio) { audio.pause(); if (audio.readyState >= 1) audio.currentTime = 0; }
     if (index >= 0) setState(State.Stopped);
   },
