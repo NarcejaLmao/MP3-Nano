@@ -11,6 +11,13 @@ if (!/^\d+\.\d+\.\d+$/.test(v)) {
   process.exit(1);
 }
 const [major, minor, patch] = v.split('.').map((n) => parseInt(n, 10) || 0);
+// versionCode = major*1000000 + minor*10000 + patch only stays unique and increasing while minor < 100 and patch < 10000
+// (1.100.0 would get the same code as 2.0.0, and Android refuses to install an update with a lower or equal code),
+// and it must fit in the 2,100,000,000 Android allows.
+if (minor > 99 || patch > 9999 || major > 2100) {
+  console.error(`Version ${v} is out of range for the Android versionCode (minor 0-99, patch 0-9999, major 0-2100)`);
+  process.exit(1);
+}
 const root = path.join(__dirname, '..');
 
 const appPath = path.join(root, 'app.json');
