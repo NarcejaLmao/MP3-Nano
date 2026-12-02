@@ -255,7 +255,9 @@ handle('dialog:pickFiles', async (_e, o = {}) => {
     let uri = fileUri(p);
     if (o.copyToCache) {
       // the caller deletes this copy when it is done, so hand it a copy instead of the user's own file
-      const safe = name.replace(/[^\w.\- ]+/g, '_');
+      const clean = name.replace(/[^\w.\- ]+/g, '_');
+      // the timestamp prefix is added on top, so a very long file name would pass the 255-byte limit and the copy would fail
+      const safe = clean.length > 150 ? clean.slice(0, 120) + path.extname(clean).slice(0, 15) : clean;
       const rel = `picked/${Date.now()}-${assets.length}-${safe}`;
       const dest = path.join(CACHE_ROOT, rel);
       await fsp.mkdir(path.dirname(dest), { recursive: true });
