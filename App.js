@@ -864,7 +864,7 @@ const shuffleArr = (a) => { const r = [...a]; for (let i = r.length - 1; i > 0; 
 const setupPlayer = async () => {
   try { await TrackPlayer.setupPlayer({ autoHandleInterruptions: true }); } catch (e) { /* already initialised */ }
   await TrackPlayer.updateOptions({
-    android: { appKilledPlaybackBehavior: AppKilledPlaybackBehavior.StopPlaybackAndRemoveNotification },
+    android: { appKilledPlaybackBehavior: AppKilledPlaybackBehavior.PausePlayback },
     capabilities: [Capability.Play, Capability.Pause, Capability.SkipToNext, Capability.SkipToPrevious, Capability.SeekTo],
     compactCapabilities: [Capability.SkipToPrevious, Capability.Play, Capability.Pause, Capability.SkipToNext],
     progressUpdateEventInterval: 1,
@@ -1032,7 +1032,9 @@ function Player() {
         const lastId = r && ok.some((x) => x.uri === mapU(r.id)) ? mapU(r.id) : mapU(d.last);
         let at = r && mapU(r.id) === lastId ? r.pos || 0 : d.pos || 0;
         if (r && mapU(r.id) === lastId && r.dur && at > r.dur - 3000) at = 0; // it had basically finished
-        if (!q.length && lastId && ok.some((x) => x.uri === lastId)) await loadQueue(ok, lastId, { play: false, pos: at, sh: !!d.shuffle });
+        // always have a (paused) track loaded so the media notification is visible even when nothing is playing
+        const startId = lastId && ok.some((x) => x.uri === lastId) ? lastId : (ok[0] && ok[0].uri);
+        if (!q.length && startId) await loadQueue(ok, startId, { play: false, pos: startId === lastId ? at : 0, sh: !!d.shuffle });
         upgradeMeta(ok);
       } catch (e) {}
       setReady(true);
