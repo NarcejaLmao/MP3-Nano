@@ -1,7 +1,7 @@
 import * as FileSystem from 'expo-file-system';
 import * as IntentLauncher from 'expo-intent-launcher';
 import Constants from 'expo-constants';
-import { Platform } from 'react-native';
+import { Platform, AppState } from 'react-native';
 
 // In-app updater: looks at the newest GitHub release, and if it has a build for this device and a higher
 // version than the installed app, offers to download it.
@@ -93,11 +93,29 @@ export async function downloadAndInstall(update, onProgress) {
   }
   const dest = FileSystem.cacheDirectory + 'MP3Nano-update.apk';
   await FileSystem.deleteAsync(dest, { idempotent: true });
+  let total = update.size || 0, shown = 0;
+  const report = (done) => {
+    if (!(total > 0) || !onProgress) return;
+    const f = Math.min(1, done / total);
+    if (f > shown) { shown = f; onProgress(f); } // never moves backwards
+  };
   const dl = FileSystem.createDownloadResumable(update.url, dest, {}, (p) => {
-    const total = p.totalBytesExpectedToWrite > 0 ? p.totalBytesExpectedToWrite : (update.size || 0);
-    if (total > 0 && onProgress) onProgress(Math.min(1, p.totalBytesWritten / total));
+    if (p.totalBytesExpectedToWrite > 0) total = p.totalBytesExpectedToWrite;
+    report(p.totalBytesWritten);
   });
-  const res = await dl.downloadAsync();
+  // While the app is in the background the native progress events can stop reaching JS even though the download keeps going.
+  // So also read the growing file's size on a timer and when the app comes back to the foreground.
+  let polling = false;
+  const poll = async () => {
+    if (polling) return;
+    polling = true;
+    try { const i = await FileSystem.getInfoAsync(dest, { size: true }); if (i && i.exists && i.size) report(i.size); } catch (e) { /* ignore */ }
+    polling = false;
+  };
+  const timer = setInterval(poll, 500);
+  const sub = AppState.addEventListener('change', (x) => { if (x === 'active') poll(); });
+  let res;
+  try { res = await dl.downloadAsync(); } finally { clearInterval(timer); sub.remove(); }
   if (!res || res.status !== 200) throw new Error('Download failed' + (res ? ` (HTTP ${res.status})` : ''));
   if (onProgress) onProgress(1);
   const uri = await FileSystem.getContentUriAsync(res.uri);
