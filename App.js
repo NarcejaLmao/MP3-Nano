@@ -181,10 +181,11 @@ const readMeta = async (uri, id, opts = {}) => {
     else if (fid === 'APIC' && !out.cover && !opts.noCover) {
       const enc = f.charCodeAt(0);
       const i = f.indexOf('\0', 1);
+      if (i < 0) return; // no end to the MIME string: a damaged frame, there is no usable picture in it
       const mime = f.slice(1, i);
       let k = i + 2;
       if (enc === 1 || enc === 2) { while (k + 1 < f.length && !(f.charCodeAt(k) === 0 && f.charCodeAt(k + 1) === 0)) k += 2; k += 2; }
-      else { k = f.indexOf('\0', k) + 1; }
+      else { const z = f.indexOf('\0', k); if (z < 0) return; k = z + 1; } // no end to the description: nothing after it can be trusted as image data
       const img = f.slice(k);
       if (img.length > 200) {
         const cu = `${DIR}${id}.${/png/i.test(mime) ? 'png' : 'jpg'}`;
