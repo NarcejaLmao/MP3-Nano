@@ -9,7 +9,8 @@ export const Alert = {
     const ask = d && d.dialog
       ? d.dialog.message({ title: String(title || ''), message: String(message || ''), buttons: list.map((b) => ({ text: b.text || 'OK', style: b.style })) })
       : Promise.resolve().then(() => {
-        const ok = list.length < 2 || window.confirm([title, message].filter(Boolean).join('\n\n'));
+        if (list.length < 2) return 0; // a single button (even one styled "cancel") is just an acknowledgement: its onPress must still run
+        const ok = window.confirm([title, message].filter(Boolean).join('\n\n'));
         return ok ? list.findIndex((b) => b.style !== 'cancel') : list.findIndex((b) => b.style === 'cancel');
       });
     ask.then((i) => { const b = list[i]; if (b && b.onPress) b.onPress(); }).catch(() => {});
