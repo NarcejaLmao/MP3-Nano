@@ -295,12 +295,16 @@ const PROG_EVENTS = [Event.PlaybackActiveTrackChanged, Event.PlaybackState];
 let progVal = { position: 0, duration: 0 };
 const progSubs = new Set();
 let progBusy = null, progPollers = 0, progTimer = null;
+let progSeq = 0, progApplied = 0; // each read gets a number; a slower, older read must never overwrite a newer one
 // force = true skips the "already asking" shortcut (used right after a seek, which must read fresh values)
 const progRefresh = (force) => {
   if (progBusy && !force) return progBusy;
+  const my = ++progSeq;
   const run = (async () => {
     try {
       const x = await TrackPlayer.getProgress();
+      if (my < progApplied) return; // a newer read (e.g. right after a seek) already landed: this one is stale
+      progApplied = my;
       if (x.position !== progVal.position || x.duration !== progVal.duration) {
         progVal = { position: x.position, duration: x.duration };
         progSubs.forEach((f) => f(progVal));
