@@ -1012,7 +1012,7 @@ function Player() {
       try {
         await FileSystem.makeDirectoryAsync(DIR, { intermediates: true });
         const d = (await readJson(STORE)) || {};
-        const all = d.tracks || [];
+        const all = (Array.isArray(d.tracks) ? d.tracks : []).filter((x) => x && typeof x.uri === 'string'); // a damaged entry must not make the whole load fail: the app would then start empty and save that empty library over the real one
         // one directory listing answers "does the file exist" for nearly every song; only the misses are checked individually
         let names = null;
         try { names = new Set(await FileSystem.readDirectoryAsync(DIR)); } catch (e) {}
