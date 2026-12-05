@@ -46,7 +46,8 @@ export const cleanTitle = (s) => String(s || '')
   .replace(/\s+/g, ' ').trim();
 
 // "A, B & C" / "A feat. B" -> "A"
-export const primaryArtist = (s) => String(s || '').split(/\s*(?:,|;|&|\bfeat\.?\s|\bft\.?\s|\bfeaturing\b)\s*/i)[0].trim();
+// A comma followed by "The" is part of one name ("Tyler, The Creator"), not a second artist, so it is not split there.
+export const primaryArtist = (s) => String(s || '').split(/\s*(?:,(?!\s*the\b)|;|&|\bfeat\.?\s|\bft\.?\s|\bfeaturing\b)\s*/i)[0].trim();
 
 const norm = (s) => {
   let v = String(s || '').toLowerCase();
