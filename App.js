@@ -1679,7 +1679,7 @@ function Player() {
     const gk = (x) => ((gtype === 'album' ? x.album : x.artist) || '').trim() || (gtype === 'album' ? 'Unknown album' : 'Unknown artist');
     let list = tracks.map((x, i) => ({ ...x, i })).filter((x) => (tab !== 'fav' || x.fav)
       && (!group || (inFolder ? dirOf(x.src) === group.dir : gk(x).toLowerCase() === group.name.toLowerCase())) && matches(x));
-    if (az) list = [...list].sort((a, b) => a.name.localeCompare(b.name));
+    if (az) list = [...list].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })); // numeric: "Track 2" comes before "Track 10"
     return list;
   }, [tracks, playlists, tab, group, q, az]);
   shownLen.current = shown.length;
