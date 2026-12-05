@@ -774,6 +774,8 @@ const keyOf = (x) => (x.isGroup ? 'g:' + (x.fkey != null ? x.fkey : x.gkey) : x.
 // A song imported from a folder remembers its source URI (content://…/tree/<root>/document/<root>/<sub>/<file>).
 // The folder is the part of the document path before the file name. Songs added one by one (no folder path) get ''.
 // On desktop the source is a plain file:// URI, and the folder is the path before the file name.
+// A URI with a stray "%" makes decodeURIComponent throw; fall back to the text as it is instead of failing the whole folder scan.
+const safeDecode = (u) => { try { return decodeURIComponent(u); } catch (e) { return String(u); } };
 const dirOf = (src) => {
   try {
     const raw = String(src || '');
@@ -1396,7 +1398,7 @@ function Player() {
     if (!items) return;
     const todo = [];
     for (const u of items) {
-      const name = decodeURIComponent(u).split(/[\/:]/).pop() || '';
+      const name = safeDecode(u).split(/[\/:]/).pop() || '';
       if (AUDIO.test(name)) {
         if (skip.has(u)) continue;
         const e = { uri: u, name, size: 0 };
@@ -1442,7 +1444,7 @@ function Player() {
     try {
       const perm = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
       if (!perm.granted) return;
-      const name = decodeURIComponent(perm.directoryUri).split(/[\/:]/).filter(Boolean).pop() || 'Folder';
+      const name = safeDecode(perm.directoryUri).split(/[\/:]/).filter(Boolean).pop() || 'Folder';
       if (!st.current.folders.some((f) => f.uri === perm.directoryUri)) setFolders((p) => [...p, { uri: perm.directoryUri, name }]);
       setMsg('Scanning folder…');
       const found = [];
@@ -1616,7 +1618,7 @@ function Player() {
       try {
         const perm = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
         if (!perm.granted) return;
-        const name = decodeURIComponent(perm.directoryUri).split(/[\/:]/).filter(Boolean).pop() || 'Folder';
+        const name = safeDecode(perm.directoryUri).split(/[\/:]/).filter(Boolean).pop() || 'Folder';
         await setBackupFolder(perm.directoryUri, name);
         const r = await autoBackup(true);
         flash(r && r.folder ? `Saving backups to "${name}"` : (r && r.error) || "Couldn't write to that folder");
