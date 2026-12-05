@@ -139,7 +139,9 @@ export async function clearFolder() {
 // Safety copy of the current data, taken right before a restore replaces or merges anything.
 export async function snapshotBeforeRestore(backup) {
   await ensureDir();
-  await writeAtomic(`${DIR}pre-restore-${stamp()}.json`, JSON.stringify(backup));
+  // seconds are added to the name: two restores within the same minute would otherwise overwrite the first safety copy,
+  // which is the one that still holds the data from before either restore
+  await writeAtomic(`${DIR}pre-restore-${stamp()}${p2(new Date().getSeconds())}.json`, JSON.stringify(backup));
   await prune('pre-restore-', KEEP_PRE);
 }
 
