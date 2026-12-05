@@ -53,8 +53,9 @@ const norm = (s) => {
   let v = String(s || '').toLowerCase();
   try { v = v.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) { /* no normalize: keep as is */ }
   // The catch-all range below also covers typographic punctuation (curly quotes, en/em dashes, ellipsis, CJK punctuation),
-  // so "Don’t" would not equal "Don't" and the lyrics lookup missed any song whose tags use them. Drop those first.
-  return v.replace(/[\u2000-\u206f\u3000-\u303f]+/g, '').replace(/[^a-z0-9\u00c0-\uffff]+/g, '');
+  // so "Don’t" would not equal "Don't" and the lyrics lookup missed any song whose tags use them. Drop those first
+  // (also the multiplication / division signs and full-width punctuation such as "！" or "（", which the same range keeps).
+  return v.replace(/[\u00d7\u00f7\u2000-\u206f\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]+/g, '').replace(/[^a-z0-9\u00c0-\uffff]+/g, '');
 };
 
 // The info tags a .lrc file can start with ([ar:Artist], [offset:+100] ...). Only these are dropped: this also runs on plain
