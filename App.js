@@ -212,8 +212,8 @@ const readMeta = async (uri, id, opts = {}) => {
         if (!/^[A-Z0-9]{4}$/.test(fid)) break;
         const size = ver === 4 ? synch(b, p + 4) : num(b, p + 4, 4);
         const st0 = p + 10;
-        if (size <= 0 || st0 + size > b.length) break;
-        await handle(fid, b.substr(st0, size));
+        if (size < 0 || st0 + size > b.length) break;
+        if (size > 0) await handle(fid, b.substr(st0, size)); // an empty frame is skipped, it must not end the scan and drop the frames after it
         p = st0 + size;
       }
     } else {
@@ -226,9 +226,9 @@ const readMeta = async (uri, id, opts = {}) => {
         const fid = h.slice(0, 4);
         if (!/^[A-Z0-9]{4}$/.test(fid)) break;
         const size = ver === 4 ? synch(h, 4) : num(h, 4, 4);
-        if (size <= 0 || p + 10 + size > tagEnd) break;
+        if (size < 0 || p + 10 + size > tagEnd) break;
         // text and lyrics frames are small; a cover is taken only if it is a sane size and still wanted
-        if (WANT[fid] && (fid !== 'APIC' ? size <= 1048576 : (!out.cover && !opts.noCover && size <= 6291456))) await handle(fid, await readAt(p + 10, size));
+        if (size > 0 && WANT[fid] && (fid !== 'APIC' ? size <= 1048576 : (!out.cover && !opts.noCover && size <= 6291456))) await handle(fid, await readAt(p + 10, size));
         p += 10 + size;
       }
     }
