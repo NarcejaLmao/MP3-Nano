@@ -1374,7 +1374,10 @@ function Player() {
       if (!(await TrackPlayer.getActiveTrack())) await loadQueue(list, added[0].uri, { play: !silent });
       else {
         const inQueue = new Set((await TrackPlayer.getQueue()).map((x) => x.id));
-        const fresh = added.filter((x) => !inQueue.has(x.uri));
+        // Only extend the queue when it is the whole library. A folder / album / playlist queue must end where that list ends,
+        // so new songs (e.g. from auto-sync) are never tacked on after it.
+        const wholeLibrary = st.current.tracks.every((x) => inQueue.has(x.uri) || added.some((a) => a.uri === x.uri));
+        const fresh = wholeLibrary ? added.filter((x) => !inQueue.has(x.uri)) : [];
         if (fresh.length) { await TrackPlayer.add(fresh.map(toRn)); if (queueOrder.current) queueOrder.current.push(...fresh.map((x) => x.uri)); }
       }
     } catch (e) {}
