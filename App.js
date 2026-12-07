@@ -13,6 +13,7 @@ import TrackPlayer, { Capability, AppKilledPlaybackBehavior, RepeatMode, State, 
 import * as DocumentPicker from 'expo-document-picker';
 import { load as loadStats, summarize, resetStats, fmtDur, exportStats, importStats, saveNow as saveStatsNow } from './stats';
 import { writeAtomic, readJson } from './storage';
+import { splitArtists } from './artists';
 import { dedupeTracks, makeKey, makeSeen } from './dedupe';
 import { parseUslt, findLyricsOnline, parseLrc, isSynced, activeLine, stripTimestamps } from './lyrics';
 import { buildBackup, parseBackup, applyBackup, describeBackup, pendingCount } from './backup';
@@ -1683,9 +1684,9 @@ function Player() {
       const byUri = new Map(tracks.map((x, i) => [x.uri, { ...x, i }]));
       return plGroup ? plGroup.uris.map((u) => byUri.get(u)).filter(Boolean).filter(matches) : [];
     }
-    const gk = (x) => ((gtype === 'album' ? x.album : x.artist) || '').trim() || (gtype === 'album' ? 'Unknown album' : 'Unknown artist');
+    const gks = (x) => (gtype === 'album' ? [((x.album || '').trim() || 'Unknown album')] : (splitArtists(x.artist).length ? splitArtists(x.artist) : ['Unknown artist'])); // a song with 2 artists belongs to each of them
     let list = tracks.map((x, i) => ({ ...x, i })).filter((x) => (tab !== 'fav' || x.fav)
-      && (!group || (inFolder ? dirOf(x.src) === group.dir : gk(x).toLowerCase() === group.name.toLowerCase())) && matches(x));
+      && (!group || (inFolder ? dirOf(x.src) === group.dir : gks(x).some((k) => k.toLowerCase() === group.name.toLowerCase()))) && matches(x));
     if (az) list = [...list].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })); // numeric: "Track 2" comes before "Track 10"
     return list;
   }, [tracks, playlists, tab, group, q, az]);
@@ -1714,12 +1715,14 @@ function Player() {
       return [...fm.values()].filter((g) => !q || (g.gkey + ' ' + g.path).toLowerCase().includes(q))
         .sort((a, b) => (a.fkey === '') - (b.fkey === '') || a.gkey.localeCompare(b.gkey) || a.path.localeCompare(b.path));
     }
-    const gk = (x) => ((gtype === 'album' ? x.album : x.artist) || '').trim() || (gtype === 'album' ? 'Unknown album' : 'Unknown artist');
+    const gks = (x) => (gtype === 'album' ? [((x.album || '').trim() || 'Unknown album')] : (splitArtists(x.artist).length ? splitArtists(x.artist) : ['Unknown artist']));
     const m = new Map();
     tracks.forEach((x) => {
-      const k = gk(x), lk = k.toLowerCase();
-      if (!m.has(lk)) m.set(lk, { isGroup: true, gkey: k, count: 0, cover: null, artists: new Set() });
-      const g = m.get(lk); g.count++; if (!g.cover && x.cover) g.cover = x.cover; if (x.artist) g.artists.add(x.artist);
+      gks(x).forEach((k) => {
+        const lk = k.toLowerCase();
+        if (!m.has(lk)) m.set(lk, { isGroup: true, gkey: k, count: 0, cover: null, artists: new Set() });
+        const g = m.get(lk); g.count++; if (!g.cover && x.cover) g.cover = x.cover; if (x.artist) g.artists.add(x.artist);
+      });
     });
     return [...m.values()].filter((g) => !q || g.gkey.toLowerCase().includes(q)).sort((a, b) => a.gkey.localeCompare(b.gkey));
   }, [tracks, playlists, folders, tab, grouping, q]);

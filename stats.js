@@ -2,6 +2,7 @@ import * as FileSystem from 'expo-file-system';
 import TrackPlayer, { Event, State } from 'react-native-track-player';
 import { writeAtomic, readJson } from './storage';
 import { collapseTracks, identity } from './statsmerge';
+import { splitArtists } from './artists';
 
 // Listening stats: counts real time spent playing (paused / buffering time is not counted),
 // per day and per song. Driven by player events, so it keeps counting with the screen off.
@@ -230,12 +231,13 @@ export const summarize = () => {
 
   const am = new Map();
   trackList.forEach((t) => {
-    const name = (t.artist || '').trim();
-    if (!name) return;
-    const k = name.toLowerCase();
-    const a = am.get(k) || { name, ms: 0, plays: 0, songs: 0 };
-    a.ms += t.ms; a.plays += t.plays || 0; a.songs += 1;
-    am.set(k, a);
+    // a song with 2 artists counts toward each of them, not toward a merged artist
+    splitArtists(t.artist).forEach((name) => {
+      const k = name.toLowerCase();
+      const a = am.get(k) || { name, ms: 0, plays: 0, songs: 0 };
+      a.ms += t.ms; a.plays += t.plays || 0; a.songs += 1;
+      am.set(k, a);
+    });
   });
   const allArtists = [...am.values()].sort((a, b) => b.ms - a.ms);
   const topArtists = allArtists.slice(0, 5);
