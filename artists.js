@@ -11,8 +11,8 @@ const KEEP = [
   'of monsters and men', 'matt & kim', 'angus & julia stone', 'bell biv devoe', 'k.d. lang',
 ];
 
-// ";" and " / " always split. The rest only split between words.
-const SEP = /\s*;\s*|\s+\/\s+|\s*,\s+|\s+(?:feat\.?|ft\.?|featuring|with|vs\.?|x)\s+|\s+&\s+|\s+and\s+|\s*\(\s*(?:feat\.?|ft\.?|featuring|with)\s+|\s*\)\s*/i;
+// ";" and "/" (with or without spaces) always split. The rest only split between words.
+const SEP = /\s*[;\/]\s*|\s*,\s+|\s+(?:feat\.?|ft\.?|featuring|with|vs\.?|x)\s+|\s+&\s+|\s+and\s+|\s*\(\s*(?:feat\.?|ft\.?|featuring|with)\s+|\s*\)\s*/i;
 
 const clean = (s) => s.replace(/^[\s,;&()]+|[\s,;&()]+$/g, '').trim();
 
