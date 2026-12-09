@@ -1004,8 +1004,9 @@ function Player() {
     } finally { suspendResume(false); }
   };
 
+  const initP = useRef(Promise.resolve()); // resolves once the last song and position are restored; play/skip taps wait for it
   useEffect(() => {
-    (async () => {
+    initP.current = (async () => {
       try {
         if (Platform.OS === 'android' && Platform.Version >= 33) PermissionsAndroid.request('android.permission.POST_NOTIFICATIONS').catch(() => {});
         await setupPlayer();
@@ -1074,6 +1075,7 @@ function Player() {
 
 
   const playAt = async (i) => {
+    await initP.current; // never race the startup restore, which rebuilds the queue
     const t = st.current.tracks[i];
     if (!t) return;
     const sh = st.current.shown;
@@ -1083,12 +1085,15 @@ function Player() {
   };
   const toggle = async () => {
     try {
+      await initP.current; // if the last song is still being restored, wait for it instead of starting the first song of the list
       if (!(await TrackPlayer.getActiveTrack())) { if (st.current.tracks.length) await playAt(0); return; }
-      playing ? await TrackPlayer.pause() : await TrackPlayer.play();
+      const state = (await TrackPlayer.getPlaybackState()).state; // read live: the closed-over value may predate the restore
+      state === State.Playing ? await TrackPlayer.pause() : await TrackPlayer.play();
     } catch (e) {}
   };
-  const next = () => TrackPlayer.skipToNext().catch(() => TrackPlayer.skip(0).then(() => TrackPlayer.play()).catch(() => {}));
+  const next = () => initP.current.then(() => TrackPlayer.skipToNext()).catch(() => TrackPlayer.skip(0).then(() => TrackPlayer.play()).catch(() => {}));
   const prev = async () => {
+    await initP.current;
     const pr = await TrackPlayer.getProgress().catch(() => null);
     if (pr && pr.position > 3) { await TrackPlayer.seekTo(0); saveResume(true); return; } // save once the seek landed, like the lock-screen button does
     try { await TrackPlayer.skipToPrevious(); } catch (e) {
