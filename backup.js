@@ -15,6 +15,7 @@
 // Format 1 files are still read.
 
 import { normKey } from './dedupe';
+import { SORTS } from './order';
 import { collapseTracks, identity } from './statsmerge';
 
 export const FORMAT = 2;
@@ -118,7 +119,7 @@ export function buildBackup({ tracks = [], playlists = [], prefs = {}, stats = n
     format: FORMAT,
     appVersion: String(appVersion || ''),
     exportedAt: new Date().toISOString(),
-    prefs: { repeat: prefs.repeat, rate: prefs.rate, autoSync: prefs.autoSync, az: prefs.az },
+    prefs: { repeat: prefs.repeat, rate: prefs.rate, autoSync: prefs.autoSync, az: prefs.sort === 'title', sort: prefs.sort }, // az: for older versions of the app
     songs, // id -> title/artist/album: lets restore match renamed files, and keeps the file readable
     favorites: tracks.filter((t) => t.fav).map(songId),
     playlists: playlists.map((p) => ({ id: p.id, name: p.name, songs: (p.uris || []).map((u) => idByUri[u]).filter(Boolean) })),
@@ -255,7 +256,8 @@ export function applyBackup(backup, tracks, opts = {}) {
     if (REPEATS.includes(pr.repeat)) prefs.repeat = pr.repeat;
     if (RATES.includes(pr.rate)) prefs.rate = pr.rate;
     if (typeof pr.autoSync === 'boolean') prefs.autoSync = pr.autoSync;
-    if (typeof pr.az === 'boolean') prefs.az = pr.az;
+    if (SORTS.some((x) => x.id === pr.sort)) prefs.sort = pr.sort;
+    else if (typeof pr.az === 'boolean') prefs.sort = pr.az ? 'title' : 'custom';
   }
 
   // stats

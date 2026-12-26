@@ -14,7 +14,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { load as loadStats, summarize, resetStats, fmtDur, exportStats, importStats, saveNow as saveStatsNow } from './stats';
 import { writeAtomic, readJson } from './storage';
 import { splitArtists } from './artists';
-import { applyOrder } from './order';
+import { applyOrder, sortSongs, sortGroups, addedAt, sortLabel, SORTS } from './order';
 import { dedupeTracks, makeKey, makeSeen } from './dedupe';
 import { parseUslt, findLyricsOnline, parseLrc, isSynced, activeLine, stripTimestamps } from './lyrics';
 import { buildBackup, parseBackup, applyBackup, describeBackup, pendingCount } from './backup';
@@ -179,7 +179,8 @@ const readMeta = async (uri, id, opts = {}) => {
     if (fid === 'TIT2') out.title = txt(f.slice(1), f.charCodeAt(0));
     else if (fid === 'TPE1') out.artist = txt(f.slice(1), f.charCodeAt(0));
     else if (fid === 'TALB') out.album = txt(f.slice(1), f.charCodeAt(0));
-    else if (fid === 'USLT' && !lyr) lyr = parseUslt(f, txt);
+    else if (fid === 'TYER' || fid === 'TDRC' || fid === 'TDRL' || fid === 'TDOR') { const y = Number((txt(f.slice(1), f.charCodeAt(0)).match(/\d{4}/) || [])[0]); if (y && (!out.year || fid === 'TDOR')) out.year = y; } // TDOR = original release
+    else if (fid === 'USLT' && !lyr && !opts.noLyrics) lyr = parseUslt(f, txt);
     else if (fid === 'APIC' && !out.cover && !opts.noCover) {
       const enc = f.charCodeAt(0);
       const i = f.indexOf('\0', 1);
@@ -196,7 +197,7 @@ const readMeta = async (uri, id, opts = {}) => {
       }
     }
   };
-  const WANT = { TIT2: 1, TPE1: 1, TALB: 1, USLT: 1, APIC: 1 };
+  const WANT = { TYER: 1, TDRC: 1, TDRL: 1, TDOR: 1, TIT2: 1, TPE1: 1, TALB: 1, USLT: 1, APIC: 1 };
   try {
     if (typeof atob !== 'function') return out;
     // read the 10-byte header first, then only as much as the tag actually is (usually a few KB, not 3 MB)
@@ -890,7 +891,8 @@ function Player() {
   const [msg, setMsg] = useState('');
   const [ready, setReady] = useState(false);
   const [tab, setTab] = useState('all');
-  const [az, setAz] = useState(false);
+  const [sort, setSort] = useState('custom');
+  const [sortMenu, setSortMenu] = useState(null); // where the Sort dropdown is open: { x, y }
   const [menu, setMenu] = useState(false);
   const [group, setGroup] = useState(null);
   const [settings, setSettings] = useState(false);
@@ -914,7 +916,7 @@ function Player() {
   const playing = ps.state === State.Playing;
   const index = useMemo(() => (active ? tracks.findIndex((x) => x.uri === active.id) : -1), [tracks, active && active.id]);
   const st = useRef({});
-  st.current = { order, onlineLyrics, autoSync, az, folders, removed, playlists, tracks, index, shuffle, repeat, rate, playing, active };
+  st.current = { order, onlineLyrics, autoSync, sort, folders, removed, playlists, tracks, index, shuffle, repeat, rate, playing, active };
   // stable handlers for the memoised rows
   const act = useRef({});
   const onPlay = useCallback((i) => act.current.playAt(i), []);
@@ -944,7 +946,7 @@ function Player() {
   const lastJson = useRef('');
   const save = () => {
     const c = st.current;
-    const json = JSON.stringify({ tracks: c.tracks, last: c.active ? c.active.id : (lastSaved.current || null), shuffle: c.shuffle, repeat: c.repeat, rate: c.rate, folders: c.folders, removed: c.removed, playlists: c.playlists, autoSync: c.autoSync, onlineLyrics: c.onlineLyrics, az: c.az, order: c.order });
+    const json = JSON.stringify({ tracks: c.tracks, last: c.active ? c.active.id : (lastSaved.current || null), shuffle: c.shuffle, repeat: c.repeat, rate: c.rate, folders: c.folders, removed: c.removed, playlists: c.playlists, autoSync: c.autoSync, onlineLyrics: c.onlineLyrics, sort: c.sort, order: c.order });
     if (json === lastJson.current) return; // nothing changed since the last write
     lastJson.current = json;
     writeAtomic(STORE, json).catch(() => { lastJson.current = ''; });
@@ -966,14 +968,14 @@ function Player() {
     };
     let n = 0;
     for (const x of list) {
-      if (x.metaTried && x.lyrTried) continue;
+      if (x.metaTried && x.lyrTried && x.yearTried) continue;
       const id = x.uri.split('/').pop().replace(/\.[^.]+$/, '');
       // songs whose tags were read by an older version only get a one-time look for lyrics; their title, artist and cover stay as they are
       const had = !!x.metaTried;
-      const m = await readMeta(x.uri, id, { noCover: had });
+      const m = await readMeta(x.uri, id, { noCover: had, noLyrics: had && !!x.lyrTried }); // never overwrite lyrics already saved
       patches[x.uri] = had
-        ? { lyrTried: true, ...(m.lyrics ? { lyrics: m.lyrics } : {}) }
-        : { metaTried: true, lyrTried: true, name: m.title || x.name, artist: m.artist || x.artist, album: m.album || x.album, cover: m.cover || x.cover, ...(m.lyrics ? { lyrics: m.lyrics } : {}) };
+        ? { lyrTried: true, yearTried: true, year: m.year, ...(m.lyrics ? { lyrics: m.lyrics } : {}) }
+        : { metaTried: true, lyrTried: true, yearTried: true, year: m.year, name: m.title || x.name, artist: m.artist || x.artist, album: m.album || x.album, cover: m.cover || x.cover, ...(m.lyrics ? { lyrics: m.lyrics } : {}) };
       await new Promise((r) => setTimeout(r, 40)); // breathe: keep the UI responsive while tags are read
       if (++n % 25 === 0) await flushPatches();
     }
@@ -1037,7 +1039,7 @@ function Player() {
         setTracks(ok); setShuffle(!!d.shuffle); setRepeat(d.repeat || 'off'); setRate(d.rate || 1); setFolders(d.folders || []); setRemoved(d.removed || []);
         { const have = new Set(ok.map((x) => x.uri)); setPlaylists((d.playlists || []).map((pl) => ({ ...pl, uris: [...new Set((pl.uris || []).map(mapU))].filter((u) => have.has(u)) }))); }
         setOrder(Object.fromEntries(Object.entries(d.order || {}).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.map(mapU)])));
-        setAutoSync(d.autoSync !== false); setOnlineLyrics(d.onlineLyrics !== false); setAz(!!d.az);
+        setAutoSync(d.autoSync !== false); setOnlineLyrics(d.onlineLyrics !== false); setSort(d.sort || (d.az ? 'title' : 'custom')); // older versions only had A–Z
         lastSaved.current = mapU(d.last) || null;
         const q = await TrackPlayer.getQueue();
         const r = await readResume();
@@ -1060,7 +1062,7 @@ function Player() {
     clearTimeout(saveT.current);
     saveT.current = setTimeout(save, 1500);
     return () => clearTimeout(saveT.current);
-  }, [tracks, shuffle, repeat, rate, ready, folders, removed, playlists, autoSync, onlineLyrics, az, order]);
+  }, [tracks, shuffle, repeat, rate, ready, folders, removed, playlists, autoSync, onlineLyrics, sort, order]);
   useEffect(() => { if (!ready) return; const id = setInterval(() => saveResume(), 5000); return () => clearInterval(id); }, [ready]);
   useEffect(() => {
     if (!ready) return;
@@ -1365,7 +1367,7 @@ function Player() {
         if (real && real.size && seen.hasFp(fp)) { await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {}); continue; }
         seen.addFp(fp);
         const m = await readMeta(uri, id);
-        added.push({ key, fp, src: a.uri, uri, name: m.title || a.name.replace(/\.[^.]+$/, ''), artist: m.artist, album: m.album, cover: m.cover, lyrics: m.lyrics, fav: false, metaTried: true, lyrTried: true });
+        added.push({ key, fp, src: a.uri, uri, name: m.title || a.name.replace(/\.[^.]+$/, ''), artist: m.artist, album: m.album, cover: m.cover, lyrics: m.lyrics, year: m.year, fav: false, metaTried: true, lyrTried: true, yearTried: true });
       } catch (e) {
         // a failed copy can leave a partial file behind that no library entry points to: remove it
         FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
@@ -1491,7 +1493,7 @@ function Player() {
 
   const makeBackup = async () => {
     const c = st.current;
-    return buildBackup({ tracks: c.tracks, playlists: c.playlists, prefs: { repeat: c.repeat, rate: c.rate, autoSync: c.autoSync, az: c.az }, stats: await exportStats(), folderNames: c.folders.map((f) => f.name), appVersion: CURRENT });
+    return buildBackup({ tracks: c.tracks, playlists: c.playlists, prefs: { repeat: c.repeat, rate: c.rate, autoSync: c.autoSync, sort: c.sort }, stats: await exportStats(), folderNames: c.folders.map((f) => f.name), appVersion: CURRENT });
   };
   const autoBackup = async (force) => {
     try { const r = await runAuto(await makeBackup(), { force }); refreshAb(); return r; } catch (e) { return null; }
@@ -1572,7 +1574,7 @@ function Player() {
       if (r.prefs.repeat) setRepeat(r.prefs.repeat);
       if (r.prefs.rate) setRate(r.prefs.rate);
       if (r.prefs.autoSync !== undefined) setAutoSync(r.prefs.autoSync);
-      if (r.prefs.az !== undefined) setAz(r.prefs.az);
+      if (r.prefs.sort) setSort(r.prefs.sort);
       if (r.stats) await importStats(r.stats);
       setPending(r.pending);
       setMsg('');
@@ -1696,26 +1698,31 @@ function Player() {
   const listKey = `list:${tab}`; // same for the folder / artist / album lists
   const shown = useMemo(() => {
     const matches = (x) => !q || (x.name + ' ' + (x.artist || '')).toLowerCase().includes(q);
-    if (inPlaylist) { // playlists keep their own order
+    if (inPlaylist) {
       const byUri = new Map(tracks.map((x, i) => [x.uri, { ...x, i }]));
-      return plGroup ? plGroup.uris.map((u) => byUri.get(u)).filter(Boolean).filter(matches) : [];
+      return plGroup ? sortSongs(plGroup.uris.map((u) => byUri.get(u)).filter(Boolean).filter(matches), sort) : [];
     }
     const gks = (x) => (gtype === 'album' ? [((x.album || '').trim() || 'Unknown album')] : (splitArtists(x.artist).length ? splitArtists(x.artist) : ['Unknown artist'])); // a song with 2 artists belongs to each of them
     let list = tracks.map((x, i) => ({ ...x, i })).filter((x) => (tab !== 'fav' || x.fav)
       && (!group || (inFolder ? dirOf(x.src) === group.dir : gks(x).some((k) => k.toLowerCase() === group.name.toLowerCase()))) && matches(x));
-    if (az) list = [...list].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })); // numeric: "Track 2" comes before "Track 10"
+    if (sort !== 'custom') list = sortSongs(list, sort);
     else if (songKey) list = applyOrder(list, order[songKey], (x) => x.uri);
     return list;
-  }, [tracks, playlists, tab, group, q, az, order]);
+  }, [tracks, playlists, tab, group, q, sort, order]);
   const groupsList = useMemo(() => {
     if (!grouping) return [];
     if (tab === 'playlists') {
       const byUri = new Map(tracks.map((x) => [x.uri, x]));
-      return playlists.filter((pl) => !q || pl.name.toLowerCase().includes(q)).map((pl) => {
+      return sortGroups(playlists.filter((pl) => !q || pl.name.toLowerCase().includes(q)).map((pl) => {
         const ts = pl.uris.map((u) => byUri.get(u)).filter(Boolean);
-        return { isGroup: true, isPlaylist: true, id: pl.id, gkey: pl.name, count: ts.length, cover: (ts.find((x) => x.cover) || {}).cover || null };
-      });
+        return { isGroup: true, isPlaylist: true, id: pl.id, gkey: pl.name, count: ts.length, cover: (ts.find((x) => x.cover) || {}).cover || null, added: addedAt(pl.id) };
+      }), sort === 'title' || sort === 'added' ? sort : 'custom');
     }
+    const tally = (g, x) => { // what a group row can be sorted by
+      g.added = Math.max(g.added || 0, addedAt(x.uri));
+      if (x.year) { g.newest = Math.max(g.newest || 0, x.year); g.oldest = Math.min(g.oldest || x.year, x.year); }
+      if (!g.by && x.artist) g.by = x.artist;
+    };
     if (tab === 'folders') {
       const roots = folders.map((f) => rootOf(f.uri)).filter(Boolean);
       const fm = new Map();
@@ -1726,11 +1733,11 @@ function Player() {
           fm.set(dir, { isGroup: true, isFolder: true, fkey: dir, gkey: lb.name, path: lb.path, count: 0, cover: null,
             synced: !!dir && roots.some((r) => dir === r || dir.startsWith(r + '/')) });
         }
-        const g = fm.get(dir); g.count++; if (!g.cover && x.cover) g.cover = x.cover;
+        const g = fm.get(dir); tally(g, x); g.count++; if (!g.cover && x.cover) g.cover = x.cover;
       });
       const sorted = [...fm.values()].filter((g) => !q || (g.gkey + ' ' + g.path).toLowerCase().includes(q))
         .sort((a, b) => (a.fkey === '') - (b.fkey === '') || a.gkey.localeCompare(b.gkey) || a.path.localeCompare(b.path));
-      return az ? sorted : applyOrder(sorted, order[listKey], keyOf);
+      return sort === 'custom' ? applyOrder(sorted, order[listKey], keyOf) : sortGroups(sorted, sort);
     }
     const gks = (x) => (gtype === 'album' ? [((x.album || '').trim() || 'Unknown album')] : (splitArtists(x.artist).length ? splitArtists(x.artist) : ['Unknown artist']));
     const m = new Map();
@@ -1738,20 +1745,20 @@ function Player() {
       gks(x).forEach((k) => {
         const lk = k.toLowerCase();
         if (!m.has(lk)) m.set(lk, { isGroup: true, gkey: k, count: 0, cover: null, artists: new Set() });
-        const g = m.get(lk); g.count++; if (!g.cover && x.cover) g.cover = x.cover; if (x.artist) g.artists.add(x.artist);
+        const g = m.get(lk); tally(g, x); g.count++; if (!g.cover && x.cover) g.cover = x.cover; if (x.artist) g.artists.add(x.artist);
       });
     });
     const sorted = [...m.values()].filter((g) => !q || g.gkey.toLowerCase().includes(q)).sort((a, b) => a.gkey.localeCompare(b.gkey));
-    return az ? sorted : applyOrder(sorted, order[listKey], keyOf);
-  }, [tracks, playlists, folders, tab, grouping, q, az, order]);
+    return sort === 'custom' ? applyOrder(sorted, order[listKey], keyOf) : sortGroups(sorted, sort);
+  }, [tracks, playlists, folders, tab, grouping, q, sort, order]);
   const rows = grouping ? groupsList : shown;
   shownLen.current = rows.length;
   rowIds.current = rows.map(keyOf);
   st.current.shown = shown;
   // start reorder mode, or say why it can't start (dragging only makes sense on the full, unsorted list)
-  const reorder = (mode, sortable = true) => {
+  const reorder = (mode) => {
     if (q) flash('Clear the search to reorder');
-    else if (sortable && az) flash('Turn off A–Z to reorder');
+    else if (sort !== 'custom') flash('Set Sort to Custom order to reorder');
     else setMoving(mode);
   };
   const sheetData = () => {
@@ -1772,7 +1779,7 @@ function Player() {
       return { title: pl.name, sub: plural(pl.uris.length, 'song'), items: [
         { label: 'Play', onPress: () => playPlaylist(pl) },
         { label: 'Rename', onPress: () => { setNameText(pl.name); setNameDlg({ mode: 'rename', id: pl.id }); } },
-        { label: 'Reorder playlists', onPress: () => reorder({ playlists: true }, false) },
+        { label: 'Reorder playlists', onPress: () => reorder({ playlists: true }) },
         { label: 'Delete playlist', danger: true, onPress: () => deletePlaylist(pl) },
       ] };
     }
@@ -1791,12 +1798,15 @@ function Player() {
       { label: 'Add to playlist', value: '›', onPress: () => setPicker({ uri: t.uri }) },
     ];
     items.push({ label: 'Lyrics', value: '›', onPress: () => setLyricsFor(t) });
-    items.push({ label: 'Reorder', onPress: () => (sheet.plId ? reorder({ plId: sheet.plId }, false) : reorder(songKey ? { key: songKey } : {})) });
+    items.push({ label: 'Reorder', onPress: () => (sheet.plId ? reorder({ plId: sheet.plId }) : reorder(songKey ? { key: songKey } : {})) });
     if (sheet.plId) items.push({ label: 'Remove from this playlist', onPress: () => toggleInPlaylist(sheet.plId, t.uri) });
     items.push({ label: t.fav ? 'Remove from favorites' : 'Add to favorites', onPress: () => toggleFav(sheet.i) });
     items.push({ label: 'Remove from library', danger: true, onPress: () => remove(sheet.i) });
     return { title: t.name, sub: [t.artist, t.album].filter(Boolean).join(' — ') || 'Unknown artist', items };
   };
+  const winW = useWindowDimensions().width;
+  // only the choices that change something in the list on screen
+  const sortChoices = !grouping ? SORTS : SORTS.filter((x) => (tab === 'playlists' ? ['custom', 'title', 'added'] : tab === 'albums' ? ['custom', 'title', 'artist', 'newest', 'oldest', 'added'] : ['custom', 'title', 'newest', 'oldest', 'added']).includes(x.id));
   const art = pal(cur ? cur.name : 'x');
   const accent = art[0];
   // remembers each song's length (shown in the list); reported by the seek bar, which owns the progress ticks
@@ -1842,7 +1852,7 @@ function Player() {
     </Enter>
   ), [gtype, index, playing, statsOpen, lyricsFor, accent, plGroup && plGroup.id, !!moving, dragUri]);
   // leaving the list being reordered ends reorder mode
-  useEffect(() => { setMoving(null); }, [tab, group, q, az]);
+  useEffect(() => { setMoving(null); }, [tab, group, q, sort]);
 
   return (
     <View style={s.root}>
@@ -1945,7 +1955,7 @@ function Player() {
               <Pill on={tab === 'artists'} label="Artists" onPress={() => { setTab('artists'); setGroup(null); }} />
               <Pill on={tab === 'folders'} label="Folders" onPress={() => { setTab('folders'); setGroup(null); }} />
               <Pill on={tab === 'playlists'} label="Playlists" onPress={() => { setTab('playlists'); setGroup(null); }} />
-              <Pill on={az} label="A–Z" onPress={() => setAz(!az)} />
+              <Pill on={sort !== 'custom'} label="Sort ▾" onPress={(e) => setSortMenu({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY })} />
             </View>
             {group && (
               <View style={s.groupBar}>
@@ -1999,7 +2009,7 @@ function Player() {
                 <SRow label="Sleep timer" value={sleep ? `${sleep} min` : 'Off'} onPress={cycleSleep} />
 
                 <Text style={s.setSec}>LIBRARY</Text>
-                <SRow label="Sort songs A–Z" right={<Switch value={az} onValueChange={setAz} trackColor={{ false: 'rgba(255,255,255,0.2)', true: accent }} thumbColor="#fff" />} />
+                <SRow label="Sort by" value={sortLabel(sort)} onPress={() => { setSettings(false); setTimeout(() => setSortMenu({ x: winH, y: 120 }), 300); }} />
                 <SRow label="Auto-add new songs from folders" right={<Switch value={autoSync} onValueChange={setAutoSync} trackColor={{ false: 'rgba(255,255,255,0.2)', true: accent }} thumbColor="#fff" />} />
                 <SRow label="Find missing lyrics online" right={<Switch value={onlineLyrics} onValueChange={setOnlineLyrics} trackColor={{ false: 'rgba(255,255,255,0.2)', true: accent }} thumbColor="#fff" />} />
                 <Text style={[s.rowSub, { paddingHorizontal: 22, marginBottom: 6 }]}>Looks songs up by title and artist on lrclib.net (a free, public lyrics database). Only songs whose tags have no lyrics are sent.</Text>
@@ -2028,6 +2038,22 @@ function Player() {
               </ScrollView>
             </Glass>
           </Pressable>
+        </Pressable>
+      </Modal>
+      <Modal hardwareAccelerated statusBarTranslucent visible={!!sortMenu} transparent animationType="fade" onRequestClose={() => setSortMenu(null)}>
+        <Pressable style={{ flex: 1 }} onPress={() => setSortMenu(null)}>
+          {sortMenu && (
+            <View style={{ position: 'absolute', width: 230, left: Math.max(12, Math.min(sortMenu.x - 115, winW - 242)), top: Math.max(40, Math.min(sortMenu.y + 18, winH - sortChoices.length * 50 - 30)) }}>
+              <Glass intensity={90} style={{ borderRadius: 16, backgroundColor: '#1b1740' }}>
+                {sortChoices.map((x) => (
+                  <Tap key={x.id} onPress={() => { setSort(x.id); setSortMenu(null); }} style={[s.menuItem, { flexDirection: 'row', justifyContent: 'space-between' }]}>
+                    <Text style={[s.menuT, sort === x.id && { color: accent }]}>{(grouping && x.group) || x.label}</Text>
+                    {sort === x.id && <Text style={[s.menuT, { color: accent }]}>✓</Text>}
+                  </Tap>
+                ))}
+              </Glass>
+            </View>
+          )}
         </Pressable>
       </Modal>
       <ActionSheet data={sheetData()} onClose={() => setSheet(null)} />
