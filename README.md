@@ -10,7 +10,7 @@ Built with [Expo](https://expo.dev) (React Native) and [react-native-track-playe
 - **No duplicates**: the same song can't be added twice, whether by picking files, adding overlapping folders, or folder auto-sync. Playlists can't hold a song twice or share a name.
 - **Background playback**: keeps playing with the screen off, with notification, lock-screen and headset button controls (play, pause, next, previous, seek).
 - **Tag reading**: title, artist, album and embedded cover art are read from ID3 tags.
-- **Browse your way**: tabs for All, Favorites, Albums, Artists and Playlists, with search and optional A–Z sorting.
+- **Browse your way**: tabs for All, Favorites, Albums, Artists and Playlists, with search and optional A–Z sorting. Long-press to drag folders, artists, albums, playlists, favorites or songs into your own order.
 - **Playlists**: create, rename and delete playlists. Long-press a song to add it to a playlist, play it next, or favorite it.
 - **Playback controls**: shuffle, repeat (off / all / one), playback speed (0.75x to 2x) and a sleep timer (15, 30 or 60 minutes).
 - **Lyrics**: a **Lyrics** button on the player (and in the long-press menu) shows lyrics embedded in the song's tags. Songs without any are looked up online by title and artist on [LRCLIB](https://lrclib.net), a free public lyrics database, in the background and on demand. Only the title and artist (plus album and length when known) are sent, and only for songs with no embedded lyrics. Turn it off in Settings > Find missing lyrics online. Songs added before this version are checked once.

@@ -14,6 +14,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { load as loadStats, summarize, resetStats, fmtDur, exportStats, importStats, saveNow as saveStatsNow } from './stats';
 import { writeAtomic, readJson } from './storage';
 import { splitArtists } from './artists';
+import { applyOrder } from './order';
 import { dedupeTracks, makeKey, makeSeen } from './dedupe';
 import { parseUslt, findLyricsOnline, parseLrc, isSynced, activeLine, stripTimestamps } from './lyrics';
 import { buildBackup, parseBackup, applyBackup, describeBackup, pendingCount } from './backup';
@@ -817,7 +818,7 @@ const rootOf = (uri) => {
 };
 const dragFlag = { uri: null }; // which row is being dragged; read by Cell so that row is drawn above its neighbours
 const Cell = ({ item, style, children, onLayout }) => (
-  <View onLayout={onLayout} style={[style, item && dragFlag.uri && item.uri === dragFlag.uri ? { zIndex: 99, elevation: 99 } : null]}>{children}</View>
+  <View onLayout={onLayout} style={[style, item && dragFlag.uri && keyOf(item) === dragFlag.uri ? { zIndex: 99, elevation: 99 } : null]}>{children}</View>
 );
 const DragHandle = ({ uri, pos, onStart, onMove, onEnd }) => {
   const live = useRef({}); live.current = { uri, pos, onStart, onMove, onEnd };
@@ -850,18 +851,18 @@ const SongRow = React.memo(({ item, on, eq, mv, ro, pos, accent, plId, onPlay, o
   && (a.item === b.item || (a.item.uri === b.item.uri && a.item.i === b.item.i && a.item.name === b.item.name && a.item.artist === b.item.artist
     && a.item.cover === b.item.cover && a.item.d === b.item.d && a.item.fav === b.item.fav)));
 
-const GroupRow = React.memo(({ item, gtype, onOpen, onMore }) => {
+const GroupRow = React.memo(({ item, gtype, mv, ro, pos, accent, onOpen, onMore, onDS, onDM, onDE }) => {
   const count = `${item.count} ${item.count === 1 ? 'song' : 'songs'}`;
   const sub = item.isFolder ? [item.path, count, item.synced ? 'Synced' : ''].filter(Boolean).join('  ·  ') : item.isPlaylist ? count : gtype === 'album' ? [item.artists.size > 1 ? 'Various artists' : [...item.artists][0], count].filter(Boolean).join('  ·  ') : count;
   const icon = item.isFolder ? '▤' : item.isPlaylist ? '≡' : gtype === 'album' ? '◉' : '☺';
   return (
-    <Tap onPress={() => onOpen(item, gtype)} onLongPress={item.isPlaylist ? () => onMore(item) : undefined} activeOpacity={0.6} style={s.row}>
+    <Tap onPress={ro ? () => {} : () => onOpen(item, gtype)} onLongPress={ro ? undefined : () => onMore(item)} activeOpacity={ro ? 1 : 0.6} style={[s.row, mv && { backgroundColor: accent + '55', borderColor: accent }]}>
       {item.cover ? <Image resizeMethod="resize" fadeDuration={0} source={{ uri: item.cover }} style={s.thumb} /> : <LinearGradient colors={pal(item.gkey)} style={s.thumb}><Text style={s.thumbT}>{icon}</Text></LinearGradient>}
       <View style={s.rowMid}>
         <Text style={s.rowT} numberOfLines={1}>{item.gkey}</Text>
         <Text style={s.rowSub} numberOfLines={1}>{sub}</Text>
       </View>
-      <Text style={s.heartSm}>›</Text>
+      {ro ? <DragHandle uri={keyOf(item)} pos={pos} onStart={onDS} onMove={onDM} onEnd={onDE} /> : <Text style={s.heartSm}>›</Text>}
     </Tap>
   );
 });
@@ -903,7 +904,8 @@ function Player() {
   const [removed, setRemoved] = useState([]);
   const [playlists, setPlaylists] = useState([]); // [{ id, name, uris: [track uri, ...] }]
   const [sheet, setSheet] = useState(null);       // long-press action sheet (song or playlist)
-  const [moving, setMoving] = useState(null);    // reorder mode: { plId } (plId null = main library order); every row then shows a drag handle
+  const [moving, setMoving] = useState(null);    // reorder mode, every row then shows a drag handle: { plId } songs of a playlist, { key } a saved order, { playlists } the playlist list, {} the main library
+  const [order, setOrder] = useState({});         // drag order of folder / artist / album lists, their songs, and favorites: { key: [ids] }
   const [picker, setPicker] = useState(null);     // "add to playlist" picker: { uri }
   const [nameDlg, setNameDlg] = useState(null);   // create / rename playlist dialog
   const [nameText, setNameText] = useState('');
@@ -912,12 +914,12 @@ function Player() {
   const playing = ps.state === State.Playing;
   const index = useMemo(() => (active ? tracks.findIndex((x) => x.uri === active.id) : -1), [tracks, active && active.id]);
   const st = useRef({});
-  st.current = { onlineLyrics, autoSync, az, folders, removed, playlists, tracks, index, shuffle, repeat, rate, playing, active };
+  st.current = { order, onlineLyrics, autoSync, az, folders, removed, playlists, tracks, index, shuffle, repeat, rate, playing, active };
   // stable handlers for the memoised rows
   const act = useRef({});
   const onPlay = useCallback((i) => act.current.playAt(i), []);
   const onMoreSong = useCallback((i, plId) => setSheet({ type: 'song', i, plId: plId || null }), []);
-  const onMoreGroup = useCallback((item) => setSheet({ type: 'playlist', id: item.id }), []);
+  const onMoreGroup = useCallback((item) => setSheet(item.isPlaylist ? { type: 'playlist', id: item.id } : { type: 'group', item }), []);
   const openGroup = useCallback((item, gt) => setGroup(item.isFolder ? { type: 'folder', dir: item.fkey, name: item.gkey } : item.isPlaylist ? { type: 'playlist', id: item.id } : { type: gt, name: item.gkey }), []);
   const scale = useVal(0.88);
   const listRef = useRef(null);
@@ -942,7 +944,7 @@ function Player() {
   const lastJson = useRef('');
   const save = () => {
     const c = st.current;
-    const json = JSON.stringify({ tracks: c.tracks, last: c.active ? c.active.id : (lastSaved.current || null), shuffle: c.shuffle, repeat: c.repeat, rate: c.rate, folders: c.folders, removed: c.removed, playlists: c.playlists, autoSync: c.autoSync, onlineLyrics: c.onlineLyrics, az: c.az });
+    const json = JSON.stringify({ tracks: c.tracks, last: c.active ? c.active.id : (lastSaved.current || null), shuffle: c.shuffle, repeat: c.repeat, rate: c.rate, folders: c.folders, removed: c.removed, playlists: c.playlists, autoSync: c.autoSync, onlineLyrics: c.onlineLyrics, az: c.az, order: c.order });
     if (json === lastJson.current) return; // nothing changed since the last write
     lastJson.current = json;
     writeAtomic(STORE, json).catch(() => { lastJson.current = ''; });
@@ -1034,6 +1036,7 @@ function Player() {
         dd.dropped.forEach((t) => { FileSystem.deleteAsync(t.uri, { idempotent: true }).catch(() => {}); if (t.cover && !ok.some((x) => x.cover === t.cover)) FileSystem.deleteAsync(t.cover, { idempotent: true }).catch(() => {}); if (t.lyrics) FileSystem.deleteAsync(t.lyrics, { idempotent: true }).catch(() => {}); });
         setTracks(ok); setShuffle(!!d.shuffle); setRepeat(d.repeat || 'off'); setRate(d.rate || 1); setFolders(d.folders || []); setRemoved(d.removed || []);
         { const have = new Set(ok.map((x) => x.uri)); setPlaylists((d.playlists || []).map((pl) => ({ ...pl, uris: [...new Set((pl.uris || []).map(mapU))].filter((u) => have.has(u)) }))); }
+        setOrder(Object.fromEntries(Object.entries(d.order || {}).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.map(mapU)])));
         setAutoSync(d.autoSync !== false); setOnlineLyrics(d.onlineLyrics !== false); setAz(!!d.az);
         lastSaved.current = mapU(d.last) || null;
         const q = await TrackPlayer.getQueue();
@@ -1057,7 +1060,7 @@ function Player() {
     clearTimeout(saveT.current);
     saveT.current = setTimeout(save, 1500);
     return () => clearTimeout(saveT.current);
-  }, [tracks, shuffle, repeat, rate, ready, folders, removed, playlists, autoSync, onlineLyrics, az]);
+  }, [tracks, shuffle, repeat, rate, ready, folders, removed, playlists, autoSync, onlineLyrics, az, order]);
   useEffect(() => { if (!ready) return; const id = setInterval(() => saveResume(), 5000); return () => clearInterval(id); }, [ready]);
   useEffect(() => {
     if (!ready) return;
@@ -1151,13 +1154,18 @@ function Player() {
   dragFlag.uri = dragUri;
   const dragY = useRef(new Animated.Value(0)).current;
   const dragRef = useRef(null);        // { uri, from, cur, scroll0, dy, moveY, timer }
-  const scrollY = useRef(0), contentH = useRef(0), listH = useRef(0), rowH = useRef(70), shownLen = useRef(0);
+  const scrollY = useRef(0), contentH = useRef(0), listH = useRef(0), rowH = useRef(70), shownLen = useRef(0), rowIds = useRef([]);
   const winH = useWindowDimensions().height;
   const winHRef = useRef(winH); winHRef.current = winH;
   const dragMove = (uri, to) => {
     const mv = movingRef.current;
     if (!mv) return;
-    if (mv.plId) setPlaylists((p) => p.map((x) => (x.id === mv.plId ? { ...x, uris: placeItem(x.uris, uri, to, (u) => u) } : x)));
+    if (mv.playlists) setPlaylists((p) => placeItem(p, uri, to, (x) => 'g:' + x.name));
+    else if (mv.key) setOrder((p) => {
+      const ids = applyOrder(rowIds.current, p[mv.key], (x) => x); // the rows on screen, in the latest saved order
+      return { ...p, [mv.key]: placeItem(ids, uri, to, (x) => x) };
+    });
+    else if (mv.plId) setPlaylists((p) => p.map((x) => (x.id === mv.plId ? { ...x, uris: placeItem(x.uris, uri, to, (u) => u) } : x)));
     else setTracks((p) => placeItem(p, uri, to, (x) => x.uri));
   };
   const dragUpdate = () => {
@@ -1683,6 +1691,9 @@ function Player() {
   const inFolder = !!group && group.type === 'folder';
   const inPlaylist = !!group && group.type === 'playlist';
   const plGroup = inPlaylist ? playlists.find((p) => p.id === group.id) : null;
+  // where the drag order of the songs on screen is saved (null: the main library or a playlist, which keep their own)
+  const songKey = inPlaylist ? null : group ? `${group.type}:${inFolder ? group.dir : group.name.toLowerCase()}` : tab === 'fav' ? 'fav' : null;
+  const listKey = `list:${tab}`; // same for the folder / artist / album lists
   const shown = useMemo(() => {
     const matches = (x) => !q || (x.name + ' ' + (x.artist || '')).toLowerCase().includes(q);
     if (inPlaylist) { // playlists keep their own order
@@ -1693,9 +1704,9 @@ function Player() {
     let list = tracks.map((x, i) => ({ ...x, i })).filter((x) => (tab !== 'fav' || x.fav)
       && (!group || (inFolder ? dirOf(x.src) === group.dir : gks(x).some((k) => k.toLowerCase() === group.name.toLowerCase()))) && matches(x));
     if (az) list = [...list].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })); // numeric: "Track 2" comes before "Track 10"
+    else if (songKey) list = applyOrder(list, order[songKey], (x) => x.uri);
     return list;
-  }, [tracks, playlists, tab, group, q, az]);
-  shownLen.current = shown.length;
+  }, [tracks, playlists, tab, group, q, az, order]);
   const groupsList = useMemo(() => {
     if (!grouping) return [];
     if (tab === 'playlists') {
@@ -1717,8 +1728,9 @@ function Player() {
         }
         const g = fm.get(dir); g.count++; if (!g.cover && x.cover) g.cover = x.cover;
       });
-      return [...fm.values()].filter((g) => !q || (g.gkey + ' ' + g.path).toLowerCase().includes(q))
+      const sorted = [...fm.values()].filter((g) => !q || (g.gkey + ' ' + g.path).toLowerCase().includes(q))
         .sort((a, b) => (a.fkey === '') - (b.fkey === '') || a.gkey.localeCompare(b.gkey) || a.path.localeCompare(b.path));
+      return az ? sorted : applyOrder(sorted, order[listKey], keyOf);
     }
     const gks = (x) => (gtype === 'album' ? [((x.album || '').trim() || 'Unknown album')] : (splitArtists(x.artist).length ? splitArtists(x.artist) : ['Unknown artist']));
     const m = new Map();
@@ -1729,9 +1741,19 @@ function Player() {
         const g = m.get(lk); g.count++; if (!g.cover && x.cover) g.cover = x.cover; if (x.artist) g.artists.add(x.artist);
       });
     });
-    return [...m.values()].filter((g) => !q || g.gkey.toLowerCase().includes(q)).sort((a, b) => a.gkey.localeCompare(b.gkey));
-  }, [tracks, playlists, folders, tab, grouping, q]);
+    const sorted = [...m.values()].filter((g) => !q || g.gkey.toLowerCase().includes(q)).sort((a, b) => a.gkey.localeCompare(b.gkey));
+    return az ? sorted : applyOrder(sorted, order[listKey], keyOf);
+  }, [tracks, playlists, folders, tab, grouping, q, az, order]);
+  const rows = grouping ? groupsList : shown;
+  shownLen.current = rows.length;
+  rowIds.current = rows.map(keyOf);
   st.current.shown = shown;
+  // start reorder mode, or say why it can't start (dragging only makes sense on the full, unsorted list)
+  const reorder = (mode, sortable = true) => {
+    if (q) flash('Clear the search to reorder');
+    else if (sortable && az) flash('Turn off A–Z to reorder');
+    else setMoving(mode);
+  };
   const sheetData = () => {
     if (!sheet) return null;
     if (sheet.type === 'backups') {
@@ -1750,7 +1772,15 @@ function Player() {
       return { title: pl.name, sub: plural(pl.uris.length, 'song'), items: [
         { label: 'Play', onPress: () => playPlaylist(pl) },
         { label: 'Rename', onPress: () => { setNameText(pl.name); setNameDlg({ mode: 'rename', id: pl.id }); } },
+        { label: 'Reorder playlists', onPress: () => reorder({ playlists: true }, false) },
         { label: 'Delete playlist', danger: true, onPress: () => deletePlaylist(pl) },
+      ] };
+    }
+    if (sheet.type === 'group') {
+      const it = sheet.item;
+      return { title: it.gkey, sub: plural(it.count, 'song'), items: [
+        { label: 'Open', onPress: () => openGroup(it, gtype) },
+        { label: 'Reorder', onPress: () => reorder({ key: listKey }) },
       ] };
     }
     const t = tracks[sheet.i];
@@ -1761,8 +1791,7 @@ function Player() {
       { label: 'Add to playlist', value: '›', onPress: () => setPicker({ uri: t.uri }) },
     ];
     items.push({ label: 'Lyrics', value: '›', onPress: () => setLyricsFor(t) });
-    if (sheet.plId) items.push({ label: 'Reorder', onPress: () => (q ? flash('Clear the search to reorder') : setMoving({ plId: sheet.plId })) });
-    else if (tab === 'all' && !group && !q && !az) items.push({ label: 'Reorder', onPress: () => setMoving({ plId: null }) });
+    items.push({ label: 'Reorder', onPress: () => (sheet.plId ? reorder({ plId: sheet.plId }, false) : reorder(songKey ? { key: songKey } : {})) });
     if (sheet.plId) items.push({ label: 'Remove from this playlist', onPress: () => toggleInPlaylist(sheet.plId, t.uri) });
     items.push({ label: t.fav ? 'Remove from favorites' : 'Add to favorites', onPress: () => toggleFav(sheet.i) });
     items.push({ label: 'Remove from library', danger: true, onPress: () => remove(sheet.i) });
@@ -1804,7 +1833,9 @@ function Player() {
   const renderItem = useCallback(({ item, index: ri }) => (
     <Enter i={ri}>
       {item.isGroup
-        ? <GroupRow item={item} gtype={gtype} onOpen={openGroup} onMore={onMoreGroup} />
+        ? <Animated.View onLayout={moving ? onRowLayout : undefined} style={dragUri === keyOf(item) ? { transform: [{ translateY: dragY }] } : null}>
+            <GroupRow item={item} gtype={gtype} mv={dragUri === keyOf(item)} ro={!!moving} pos={ri} accent={accent} onOpen={openGroup} onMore={onMoreGroup} onDS={onDragStart} onDM={onDragMove} onDE={onDragEnd} />
+          </Animated.View>
         : <Animated.View onLayout={moving ? onRowLayout : undefined} style={dragUri === item.uri ? { transform: [{ translateY: dragY }] } : null}>
             <SongRow item={item} on={item.i === index} eq={item.i === index && playing && !statsOpen && !lyricsFor} mv={!!dragUri && dragUri === item.uri} ro={!!moving} pos={ri} accent={accent} plId={plGroup ? plGroup.id : null} onPlay={onPlay} onMore={onMoreSong} onFav={toggleFav} onDS={onDragStart} onDM={onDragMove} onDE={onDragEnd} />
           </Animated.View>}
@@ -1823,7 +1854,7 @@ function Player() {
       <SafeAreaView style={s.safe}>
         <FlatList
               ref={listRef}
-              data={grouping ? groupsList : shown}
+              data={rows}
               keyExtractor={keyOf}
               scrollEnabled={!dragUri}
               scrollEventThrottle={16}
@@ -1837,7 +1868,7 @@ function Player() {
               updateCellsBatchingPeriod={50}
               showsVerticalScrollIndicator={false}
               contentContainerStyle={{ paddingBottom: 24 }}
-              ListFooterComponent={tracks.length > 0 ? <Text style={s.hint}>Long-press a song for more options, including reorder</Text> : null}
+              ListFooterComponent={tracks.length > 0 ? <Text style={s.hint}>{grouping ? 'Long-press a row to reorder' : 'Long-press a song for more options, including reorder'}</Text> : null}
               ListHeaderComponent={<View>
         <View style={s.header}>
           <View style={{ flexShrink: 1 }}>
@@ -1945,7 +1976,7 @@ function Player() {
         <UpdateModal upd={upd} accent={accent} onClose={() => setUpd(null)} />
         {moving && (
           <Glass style={s.mvBar}>
-            <Text style={s.mvT}>Drag ≡ to move any song</Text>
+            <Text style={s.mvT}>Drag ≡ to reorder</Text>
             <View style={s.mvRow}>
               <Tap onPress={() => setMoving(null)} style={[s.mvBtn, { backgroundColor: accent }]}><Text style={s.mvBtnT}>Done</Text></Tap>
             </View>
