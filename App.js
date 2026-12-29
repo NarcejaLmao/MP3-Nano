@@ -11,7 +11,7 @@ import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import TrackPlayer, { Capability, AppKilledPlaybackBehavior, RepeatMode, State, Event, useActiveTrack, usePlaybackState, useTrackPlayerEvents } from 'react-native-track-player';
 import * as DocumentPicker from 'expo-document-picker';
-import { load as loadStats, summarize, resetStats, fmtDur, exportStats, importStats, saveNow as saveStatsNow } from './stats';
+import { load as loadStats, summarize, summarizeYear, resetStats, fmtDur, exportStats, importStats, saveNow as saveStatsNow } from './stats';
 import { writeAtomic, readJson } from './storage';
 import { splitArtists } from './artists';
 import { applyOrder, sortSongs, sortGroups, addedAt, sortLabel, SORTS } from './order';
@@ -524,10 +524,35 @@ const RankRow = ({ n, title, sub, right }) => (
   </View>
 );
 
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+// One year's numbers, inside the stats sheet.
+const YearStats = ({ Y, accent }) => (
+  <View>
+    <Text style={s.stKick}>LISTENING TIME IN {Y.year}</Text>
+    <Text style={[s.stBig, { color: accent }]}>{fmtDur(Y.totalMs)}</Text>
+    <Text style={s.stSince}>{plural(Y.plays, 'play')}  ·  {plural(Y.activeDays, 'day')} with music</Text>
+    <View style={s.tiles}>
+      <Tile v={String(Y.uniqueSongs)} l="Songs" />
+      <Tile v={String(Y.uniqueArtists)} l="Artists" />
+      <Tile v={plural(Y.longestStreak, 'day')} l="Longest streak" />
+      <Tile v={Y.bestDay ? fmtDur(Y.bestDay.ms) : '–'} l={Y.bestDay ? `Best day (${MONTHS[Number(Y.bestDay.day.slice(5, 7)) - 1].slice(0, 3)} ${Number(Y.bestDay.day.slice(8))})` : 'Best day'} />
+      <Tile v={Y.topMonth ? MONTHS[Y.topMonth.month] : '–'} l="Top month" />
+    </View>
+    {!Y.topSong && <Text style={s.stEmpty}>No song details were saved for this year.</Text>}
+    {Y.topSong && <Text style={s.stSec}>TOP 5 SONGS</Text>}
+    {Y.topSongs.map((t, i) => <RankRow key={t.id} n={i + 1} title={t.name} sub={t.artist || 'Unknown artist'} right={`${fmtDur(t.ms)}  ·  ${t.plays}×`} />)}
+    {Y.topArtist && <Text style={s.stSec}>TOP 5 ARTISTS</Text>}
+    {Y.topArtists.map((a, i) => <RankRow key={a.name} n={i + 1} title={a.name} sub={plural(a.songs, 'song')} right={`${fmtDur(a.ms)}  ·  ${a.plays}×`} />)}
+    {Y.topAlbum && <Text style={s.stSec}>TOP 5 ALBUMS</Text>}
+    {Y.topAlbums.map((a, i) => <RankRow key={a.name + a.artist} n={i + 1} title={a.name} sub={a.artist || 'Unknown artist'} right={`${fmtDur(a.ms)}  ·  ${a.plays}×`} />)}
+  </View>
+);
+
 // Memoised so the player's twice-a-second re-renders don't touch it; numbers refresh every few seconds.
 const StatsSheet = React.memo(({ visible, onClose, accent, libUris }) => {
   const [S, setS] = useState(null);
-  const [full, setFull] = useState(null); // 'songs' | 'artists' | null
+  const [full, setFull] = useState(null); // 'songs' | 'artists' | a year (number) | null
   const [lim, setLim] = useState(40); // rows of the full lists drawn so far (up to 300); more are added while scrolling, so opening them is instant
   const sc = useRef(null);
   const openFull = (k) => { setFull(k); setLim(40); sc.current && sc.current.scrollTo({ y: 0, animated: false }); };
@@ -540,6 +565,7 @@ const StatsSheet = React.memo(({ visible, onClose, accent, libUris }) => {
     const id = setInterval(refresh, 3000);
     return () => { on = false; clearInterval(id); };
   }, [visible]);
+  const Y = useMemo(() => (S && typeof full === 'number' ? summarizeYear(full) : null), [S, full]);
   if (!visible) return null;
   const max = S ? Math.max(1, ...S.last7.map((d) => d.ms)) : 1;
   const reset = () => Alert.alert('Reset listening stats?', 'This clears your total listening time, play counts and charts. Your songs are not touched.', [
@@ -555,12 +581,12 @@ const StatsSheet = React.memo(({ visible, onClose, accent, libUris }) => {
             <View style={s.sheetHead}>
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                 {full ? <Tap onPress={() => openFull(null)} hitSlop={10} style={{ marginRight: 12 }}><Text style={[s.back, { fontSize: 30, lineHeight: 32 }]}>‹</Text></Tap> : null}
-                <Text style={s.sheetT}>{full === 'songs' ? 'All songs' : full === 'artists' ? 'All artists' : 'Listening stats'}</Text>
+                <Text style={s.sheetT}>{Y ? `Your ${Y.year}` : full === 'songs' ? 'All songs' : full === 'artists' ? 'All artists' : 'Listening stats'}</Text>
               </View>
               <Tap onPress={onClose} hitSlop={10}><Text style={s.back}>Done</Text></Tap>
             </View>
-            <ScrollView ref={sc} scrollEventThrottle={100} onScroll={full ? (e) => { const m = e.nativeEvent; if (m.contentOffset.y + m.layoutMeasurement.height > m.contentSize.height - 500) setLim((l) => (l >= 300 ? l : l + 40)); } : undefined} style={{ maxHeight: Math.min(560, winH * 0.75) }} nestedScrollEnabled bounces overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: 28 }}>
-              {!S ? <Text style={s.stEmpty}>Loading…</Text> : full ? <View>
+            <ScrollView ref={sc} scrollEventThrottle={100} onScroll={full && !Y ? (e) => { const m = e.nativeEvent; if (m.contentOffset.y + m.layoutMeasurement.height > m.contentSize.height - 500) setLim((l) => (l >= 300 ? l : l + 40)); } : undefined} style={{ maxHeight: Math.min(560, winH * 0.75) }} nestedScrollEnabled bounces overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: 28 }}>
+              {!S ? <Text style={s.stEmpty}>Loading…</Text> : Y ? <YearStats Y={Y} accent={accent} /> : full ? <View>
                 <Text style={s.stKick}>{full === 'songs' ? `${S.allSongs.length} SONGS  ·  MOST LISTENED FIRST` : `${S.allArtists.length} ARTISTS  ·  MOST LISTENED FIRST`}</Text>
                 {full === 'songs'
                   ? S.allSongs.slice(0, Math.min(300, lim)).map((t, i) => <RankRow key={t.id} n={i + 1} title={t.name} sub={t.artist || 'Unknown artist'} right={`${fmtDur(t.ms)}  ·  ${t.plays}×`} />)
@@ -608,6 +634,11 @@ const StatsSheet = React.memo(({ visible, onClose, accent, libUris }) => {
                   {S.topArtists.length > 0 && <View style={s.stSecRow}><Text style={[s.stSec, { marginTop: 0, marginBottom: 0 }]}>TOP ARTISTS</Text><Tap onPress={() => openFull('artists')} hitSlop={8}><Text style={[s.stAll, { color: accent }]}>View all ›</Text></Tap></View>}
                   {S.topArtists.map((a, i) => (
                     <RankRow key={a.name} n={i + 1} title={a.name} sub={plural(a.songs, 'song')} right={`${fmtDur(a.ms)}  ·  ${a.plays}×`} />
+                  ))}
+
+                  {S.years.length > 0 && <Text style={s.stSec}>BY YEAR</Text>}
+                  {S.years.map((y) => (
+                    <Tap key={y} onPress={() => openFull(y)} style={s.stSecRow}><Text style={s.setL}>{y}</Text><Text style={[s.stAll, { color: accent }]}>View ›</Text></Tap>
                   ))}
 
                   <Tap onPress={reset} style={{ marginTop: 22 }}><Text style={[s.setL, { color: '#ff6b6b' }]}>Reset listening stats</Text></Tap>

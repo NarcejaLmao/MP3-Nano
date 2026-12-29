@@ -17,6 +17,18 @@ export const identity = (t) => {
 
 const n0 = (v) => (typeof v === 'number' && isFinite(v) ? v : 0);
 
+// Listening per calendar year: { "2026": { plays, tracks: { id: {...} } } }. Stats saved before this existed have no
+// `years`. If all of their listening happened in one year, the all-time numbers are that year's numbers; if it spans
+// several years there is no way to tell which song was played when, so nothing is guessed.
+export function seedYears(s) {
+  if (s && s.years && typeof s.years === 'object') return s.years;
+  const ys = [...new Set(Object.keys((s && s.days) || {}).map((k) => k.slice(0, 4)))];
+  if (ys.length !== 1) return {};
+  const tracks = {};
+  for (const [id, t] of Object.entries((s && s.tracks) || {})) tracks[id] = { ...t };
+  return { [ys[0]]: { plays: n0(s.plays), tracks } };
+}
+
 // tracks: { id: { name, artist, album, ms, plays, last? } }, prefer: an id that should survive if it is in a group.
 // Returns { tracks, idMap: { removedId: keptId }, merged: number }. Does not modify its input.
 export function collapseTracks(tracks, prefer) {

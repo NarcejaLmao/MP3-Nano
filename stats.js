@@ -1,7 +1,7 @@
 import * as FileSystem from 'expo-file-system';
 import TrackPlayer, { Event, State } from 'react-native-track-player';
 import { writeAtomic, readJson } from './storage';
-import { collapseTracks, identity } from './statsmerge';
+import { collapseTracks, identity, seedYears } from './statsmerge';
 import { splitArtists } from './artists';
 
 // Listening stats: counts real time spent playing (paused / buffering time is not counted),
@@ -12,7 +12,8 @@ const FILE = FileSystem.documentDirectory + 'stats.json';
 const MAX_GAP = 15000; // never credit more than this between two ticks
 const PLAY_MS = 30000; // a song counts as "played" after this much listening (or half of a short clip)
 
-const fresh = () => ({ v: 1, since: Date.now(), totalMs: 0, plays: 0, days: {}, tracks: {} });
+const fresh = () => ({ v: 1, since: Date.now(), totalMs: 0, plays: 0, days: {}, tracks: {}, years: {} });
+const restored = (d) => ({ ...fresh(), ...d, days: d.days || {}, tracks: d.tracks || {}, years: seedYears(d) });
 let data = fresh();
 let loadP = null;
 let started = false;
@@ -43,18 +44,35 @@ export const subscribe = (fn) => { subs.add(fn); return () => { subs.delete(fn);
 
 // Collapse entries of the same song (same title + artist) into one. Returns true if anything was merged.
 const dedupe = (prefer) => {
-  const r = collapseTracks(data.tracks, prefer);
-  if (!r.merged) return false;
-  data.tracks = r.tracks;
-  return true;
+  let changed = false;
+  [data, ...Object.values(data.years)].forEach((o) => {
+    const r = collapseTracks(o.tracks, prefer);
+    if (r.merged) { o.tracks = r.tracks; changed = true; }
+  });
+  return changed;
 };
+
+// The entry for the current song in one set of tracks (all-time, or one year's).
+const entry = (tracks) => {
+  if (!tracks[cur.id]) {
+    // the same song may already be listed under another file id (e.g. it was removed and added again): take that entry over
+    const ident = identity(cur);
+    const old = ident && Object.keys(tracks).find((k) => identity(tracks[k]) === ident);
+    if (old) { tracks[cur.id] = tracks[old]; delete tracks[old]; }
+  }
+  const t = tracks[cur.id] || (tracks[cur.id] = { name: cur.name, artist: cur.artist, album: cur.album, ms: 0, plays: 0 });
+  t.name = cur.name; t.artist = cur.artist; t.album = cur.album;
+  return t;
+};
+const yearOf = (y) => data.years[y] || (data.years[y] = { plays: 0, tracks: {} });
 
 export const load = () => loadP || (loadP = (async () => {
   try {
     const d = await readJson(FILE);
-    if (d && typeof d === 'object') data = { ...fresh(), ...d, days: d.days || {}, tracks: d.tracks || {} };
+    if (d && typeof d === 'object') { data = restored(d); if (!d.years) dirty = true; }
   } catch (e) { /* first run: no file yet */ }
-  if (dedupe()) { dirty = true; save(true); }
+  if (dedupe()) dirty = true;
+  if (dirty) save(true);
 })());
 
 let inflight = null; // the write in progress, so a forced save can wait for it instead of silently doing nothing
@@ -92,18 +110,17 @@ const flush = (now = Date.now()) => {
   if (before > 0) { const pk = dayKey(new Date(now - d)); data.days[pk] = (data.days[pk] || 0) + before; }
   if (d - before > 0) data.days[day] = (data.days[day] || 0) + (d - before);
   if (cur) {
-    if (!data.tracks[cur.id]) {
-      // the same song may already be listed under another file id (e.g. it was removed and added again): take that entry over
-      const ident = identity(cur);
-      const old = ident && Object.keys(data.tracks).find((k) => identity(data.tracks[k]) === ident);
-      if (old) { data.tracks[cur.id] = data.tracks[old]; delete data.tracks[old]; }
-    }
-    const t = data.tracks[cur.id] || (data.tracks[cur.id] = { name: cur.name, artist: cur.artist, album: cur.album, ms: 0, plays: 0 });
-    t.name = cur.name; t.artist = cur.artist; t.album = cur.album;
-    t.ms = (t.ms || 0) + d; t.last = now;
+    const add = (tracks, ms, at) => { if (ms > 0) { const e = entry(tracks); e.ms = (e.ms || 0) + ms; e.last = at; } };
+    const t = entry(data.tracks);
+    add(data.tracks, d, now);
+    // same midnight split as above, so New Year's Eve listening stays in the old year
+    if (before > 0) add(yearOf(new Date(now - d).getFullYear()).tracks, before, dayStart - 1);
+    const year = yearOf(new Date(now).getFullYear());
+    add(year.tracks, d - before, now);
     sess.ms += d;
     if (!sess.counted && sess.ms >= Math.min(PLAY_MS, sess.dur ? sess.dur * 0.5 : PLAY_MS)) {
       sess.counted = true; t.plays = (t.plays || 0) + 1; data.plays += 1;
+      const yt = entry(year.tracks); yt.plays = (yt.plays || 0) + 1; year.plays += 1;
     }
   }
   dirty = true;
@@ -196,7 +213,7 @@ export const exportStats = async () => {
 export const importStats = async (d) => {
   await load();
   if (!d || typeof d !== 'object') return; // a missing/invalid backup section must not throw, or wipe the stats already loaded
-  data = { ...fresh(), ...d, days: d.days || {}, tracks: d.tracks || {} };
+  data = restored(d);
   dedupe(cur && cur.id);
   newSess();
   dirty = true;
@@ -205,6 +222,60 @@ export const importStats = async (d) => {
 };
 
 const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+
+// Songs, artists and albums of one set of tracks, most listened first.
+const rank = (tracks) => {
+  const songs = Object.entries(tracks).map(([id, t]) => ({ id, ...t })).filter((t) => t.ms > 0).sort((a, b) => b.ms - a.ms);
+  const am = new Map(), bm = new Map();
+  const add = (map, key, name, t) => {
+    const a = map.get(key) || { name, ms: 0, plays: 0, songs: 0 };
+    a.ms += t.ms; a.plays += t.plays || 0; a.songs += 1;
+    map.set(key, a);
+    return a;
+  };
+  songs.forEach((t) => {
+    // a song with 2 artists counts toward each of them, not toward a merged artist
+    const names = splitArtists(t.artist);
+    names.forEach((name) => add(am, name.toLowerCase(), name, t));
+    const album = (t.album || '').trim();
+    if (album && album.toLowerCase() !== 'unknown album') add(bm, `${album}|${names[0] || ''}`.toLowerCase(), album, t).artist = names[0] || '';
+  });
+  const byMs = (m) => [...m.values()].sort((a, b) => b.ms - a.ms);
+  return { songs, artists: byMs(am), albums: byMs(bm) };
+};
+
+// Years that have any listening, newest first.
+export const statsYears = () => [...new Set([...Object.keys(data.days).map((k) => k.slice(0, 4)), ...Object.keys(data.years)])].map(Number).sort((a, b) => b - a);
+
+// One calendar year: what the stats screen shows, and the data for MP3 Nano Wrapped.
+// Call load() first. Times are in milliseconds. topSong / topArtist / topAlbum / bestDay / topMonth are null when there is nothing.
+export const summarizeYear = (year) => {
+  const y = data.years[year] || { plays: 0, tracks: {} };
+  const { songs, artists, albums } = rank(y.tracks);
+  const days = Object.entries(data.days).filter(([k, v]) => k.startsWith(`${year}-`) && v > 0).sort(([a], [b]) => (a < b ? -1 : 1));
+  const months = new Array(12).fill(0);
+  let totalMs = 0, bestDay = null, longestStreak = 0, run = 0, prev = null;
+  days.forEach(([k, ms]) => {
+    totalMs += ms;
+    months[Number(k.slice(5, 7)) - 1] += ms;
+    if (!bestDay || ms > bestDay.ms) bestDay = { day: k, ms };
+    if (ms < PLAY_MS) return;
+    const n = Date.UTC(year, Number(k.slice(5, 7)) - 1, Number(k.slice(8))) / 86400000;
+    run = prev === n - 1 ? run + 1 : 1;
+    prev = n;
+    longestStreak = Math.max(longestStreak, run);
+  });
+  const m = months.indexOf(Math.max(...months));
+  return {
+    year, totalMs, plays: y.plays,
+    topSong: songs[0] || null, topSongs: songs.slice(0, 5),
+    topArtist: artists[0] || null, topArtists: artists.slice(0, 5),
+    topAlbum: albums[0] || null, topAlbums: albums.slice(0, 5),
+    uniqueSongs: songs.length, uniqueArtists: artists.length,
+    activeDays: days.length, longestStreak, bestDay,
+    months, topMonth: totalMs ? { month: m, ms: months[m] } : null, // month: 0 = January
+  };
+};
 
 // Everything the stats screen shows, worked out from the saved data.
 export const summarize = () => {
@@ -225,28 +296,15 @@ export const summarize = () => {
   const activeDays = dayVals.filter((v) => v > 0).length;
   const bestDay = dayVals.reduce((a, b) => Math.max(a, b), 0);
 
-  const trackList = Object.entries(d.tracks).map(([id, t]) => ({ id, ...t })).filter((t) => t.ms > 0);
-  const allSongs = [...trackList].sort((a, b) => b.ms - a.ms);
+  const { songs: allSongs, artists: allArtists } = rank(d.tracks);
   const topSongs = allSongs.slice(0, 5);
-
-  const am = new Map();
-  trackList.forEach((t) => {
-    // a song with 2 artists counts toward each of them, not toward a merged artist
-    splitArtists(t.artist).forEach((name) => {
-      const k = name.toLowerCase();
-      const a = am.get(k) || { name, ms: 0, plays: 0, songs: 0 };
-      a.ms += t.ms; a.plays += t.plays || 0; a.songs += 1;
-      am.set(k, a);
-    });
-  });
-  const allArtists = [...am.values()].sort((a, b) => b.ms - a.ms);
   const topArtists = allArtists.slice(0, 5);
 
   return {
     since: d.since, totalMs: d.totalMs, plays: d.plays,
     today: dayMs(0), week: sum(7), month: sum(30),
     avgDay: activeDays ? d.totalMs / activeDays : 0,
-    bestDay, streak, uniqueSongs: trackList.length,
+    bestDay, streak, uniqueSongs: allSongs.length, years: statsYears(),
     last7, topSongs, topArtists, allSongs, allArtists,
   };
 };

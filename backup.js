@@ -16,7 +16,7 @@
 
 import { normKey } from './dedupe';
 import { SORTS } from './order';
-import { collapseTracks, identity } from './statsmerge';
+import { collapseTracks, identity, seedYears } from './statsmerge';
 
 export const FORMAT = 2;
 const REPEATS = ['off', 'all', 'one'];
@@ -61,12 +61,21 @@ function cleanStats(s) {
   const out = { v: 1, since: num(s && s.since) || Date.now(), totalMs: num(s && s.totalMs), plays: num(s && s.plays), days: {}, tracks: {} };
   const days = (s && s.days) || {};
   for (const k of Object.keys(days)) if (DAY.test(k) && num(days[k]) > 0) out.days[k] = num(days[k]);
-  const tr = (s && s.tracks) || {};
+  out.tracks = cleanTracks(s && s.tracks);
+  out.years = {};
+  const years = seedYears(s);
+  for (const k of Object.keys(years)) if (/^\d{4}$/.test(k) && years[k]) out.years[k] = { plays: num(years[k].plays), tracks: cleanTracks(years[k].tracks) };
+  return out;
+}
+
+function cleanTracks(src) {
+  const out = {};
+  const tr = src || {};
   for (const id of Object.keys(tr)) {
     const t = tr[id] || {};
     const c = { name: str(t.name) || 'Unknown', artist: str(t.artist), album: str(t.album), ms: num(t.ms), plays: num(t.plays) };
     if (num(t.last)) c.last = num(t.last);
-    if (c.ms > 0 || c.plays > 0) out.tracks[id] = c;
+    if (c.ms > 0 || c.plays > 0) out[id] = c;
   }
   return out;
 }
@@ -74,24 +83,41 @@ function cleanStats(s) {
 // Re-key stat entries: ids that `map` knows are replaced, others are kept as they are.
 function rekeyStats(stats, map) {
   const s = cleanStats(stats);
-  const tracks = {};
-  for (const id of Object.keys(s.tracks)) addTrackStats(tracks, Object.prototype.hasOwnProperty.call(map, id) && map[id] ? map[id] : id, s.tracks[id]);
-  return { ...s, tracks: collapseTracks(tracks).tracks }; // one entry per song
+  const rekey = (src) => {
+    const tracks = {};
+    for (const id of Object.keys(src)) addTrackStats(tracks, Object.prototype.hasOwnProperty.call(map, id) && map[id] ? map[id] : id, src[id]);
+    return collapseTracks(tracks).tracks; // one entry per song
+  };
+  const years = {};
+  for (const k of Object.keys(s.years)) years[k] = { plays: s.years[k].plays, tracks: rekey(s.years[k].tracks) };
+  return { ...s, tracks: rekey(s.tracks), years };
 }
 
 // Combine two sets of stats without double counting: if both contain the same day or song (e.g. you
 // restore your own backup onto the phone it came from) the larger figure wins instead of the sum.
 export function mergeStats(a, b) {
   const x = cleanStats(a), y = cleanStats(b);
-  x.tracks = collapseTracks(x.tracks).tracks; // one entry per song on each side first
-  y.tracks = collapseTracks(y.tracks).tracks;
   const days = { ...x.days };
   for (const k of Object.keys(y.days)) days[k] = Math.max(days[k] || 0, y.days[k]);
-  const tracks = { ...x.tracks };
+  const tracks = mergeTracks(x.tracks, y.tracks);
+  const sumOf = (t) => Object.values(t).reduce((p, v) => p + v.plays, 0);
+  const years = {};
+  for (const k of new Set([...Object.keys(x.years), ...Object.keys(y.years)])) {
+    const a = x.years[k] || { plays: 0, tracks: {} }, b = y.years[k] || { plays: 0, tracks: {} };
+    const t = mergeTracks(a.tracks, b.tracks);
+    years[k] = { plays: Math.max(a.plays, b.plays, sumOf(t)), tracks: t };
+  }
+  const sumDays = Object.values(days).reduce((p, v) => p + v, 0);
+  return { v: 1, since: Math.min(x.since, y.since), totalMs: Math.max(x.totalMs, y.totalMs, sumDays), plays: Math.max(x.plays, y.plays, sumOf(tracks)), days, tracks, years };
+}
+
+function mergeTracks(first, second) {
+  const a = collapseTracks(first).tracks, b = collapseTracks(second).tracks; // one entry per song on each side first
+  const tracks = { ...a };
   const byIdent = new Map();
   for (const id of Object.keys(tracks)) { const k = identity(tracks[id]); if (k) byIdent.set(k, id); }
-  for (const id of Object.keys(y.tracks)) {
-    const t = y.tracks[id];
+  for (const id of Object.keys(b)) {
+    const t = b[id];
     const k = identity(t);
     const at = Object.prototype.hasOwnProperty.call(tracks, id) ? id : (k && byIdent.get(k)) || null; // same id (own keys only: an id like "constructor" must not hit Object.prototype), or the same song under another id
     if (!at) { tracks[id] = t; if (k) byIdent.set(k, id); continue; }
@@ -101,9 +127,7 @@ export function mergeStats(a, b) {
     const last = Math.max(c.last || 0, t.last || 0);
     if (last) tracks[at].last = last;
   }
-  const sumDays = Object.values(days).reduce((p, v) => p + v, 0);
-  const sumPlays = Object.values(tracks).reduce((p, t) => p + t.plays, 0);
-  return { v: 1, since: Math.min(x.since, y.since), totalMs: Math.max(x.totalMs, y.totalMs, sumDays), plays: Math.max(x.plays, y.plays, sumPlays), days, tracks };
+  return tracks;
 }
 
 export function buildBackup({ tracks = [], playlists = [], prefs = {}, stats = null, folderNames = [], appVersion = '' }) {
@@ -264,7 +288,8 @@ export function applyBackup(backup, tracks, opts = {}) {
   let stats = null;
   if (parts.stats && backup.stats) {
     const map = {};
-    for (const id of Object.keys((backup.stats && backup.stats.tracks) || {})) { const u = resolve(id); if (u) map[id] = u; }
+    const ids = [backup.stats, ...Object.values(backup.stats.years || {})].flatMap((o) => Object.keys((o && o.tracks) || {}));
+    for (const id of ids) { const u = resolve(id); if (u) map[id] = u; }
     stats = rekeyStats(backup.stats, map);
     if (merge) stats = mergeStats(cur.stats || null, stats);
   }
