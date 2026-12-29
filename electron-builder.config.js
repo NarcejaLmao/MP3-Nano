@@ -30,5 +30,8 @@ module.exports = {
       StartupWMClass: 'MP3 Nano',
     },
   },
+  // Windows: one portable .exe per architecture, no installer
+  win: { target: 'portable', icon: 'icon.png' },
+  portable: { artifactName: `MP3-Nano-v\${version}-windows-${archLabel}.\${ext}` },
   appImage: { artifactName: `MP3-Nano-v\${version}-linux-${archLabel}.\${ext}` },
 };

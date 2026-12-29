@@ -15,7 +15,9 @@ const D = Platform.OS === 'web' && typeof window !== 'undefined' && window.deskt
 export const CURRENT = (D && D.info && D.info.version) || (Constants.expoConfig && Constants.expoConfig.version) || (Constants.manifest && Constants.manifest.version) || "0.0.0";
 
 // Which release file is the right one for this device?
-const WANTED = D
+const WANTED = D && D.info.platform === 'win32'
+  ? new RegExp(`windows-${D.info.arch === 'arm64' ? 'arm64' : 'amd64'}\\.exe$`, 'i')
+  : D
   ? new RegExp(`${String(D.info.archLabel || 'aarch64').replace(/[^\w]/g, '')}\\.${D.info.appImage ? 'AppImage' : 'tar\\.gz'}$`, 'i')
   : /\.apk$/i;
 
