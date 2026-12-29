@@ -10,14 +10,19 @@ import { writeAtomic, readJson } from './storage';
 const SEEN_FILE = FileSystem.documentDirectory + 'wrapped.json';
 const MIN_AUTO_MS = 10 * 60000; // don't pop up a recap of a few minutes of listening
 
-// A year's Wrapped comes out on December 25th of that year and stays available afterwards.
-export const wrappedReady = (year, now = new Date()) =>
-  year === TEST_YEAR || year < now.getFullYear() || (year === now.getFullYear() && now.getMonth() === 11 && now.getDate() >= 25);
+// A year's Wrapped is only around from December 25th of that year through January 3rd of the next one.
+// seasonYear: the year whose Wrapped is out right now, or null outside that window.
+export const seasonYear = (now = new Date()) => {
+  if (now.getMonth() === 11 && now.getDate() >= 25) return now.getFullYear();
+  if (now.getMonth() === 0 && now.getDate() <= 3) return now.getFullYear() - 1;
+  return null;
+};
+export const wrappedReady = (year, now = new Date()) => year === TEST_YEAR || year === seasonYear(now); // the test year is for developers
 
 // The year to show automatically right now, or null. Each year pops up by itself only once.
 export async function wrappedDue(now = new Date()) {
-  const year = now.getFullYear();
-  if (!wrappedReady(year, now)) return null;
+  const year = seasonYear(now);
+  if (year == null) return null;
   const seen = await readJson(SEEN_FILE).catch(() => null);
   if (seen && seen.year >= year) return null;
   await load();
@@ -171,7 +176,7 @@ function buildScenes(Y, tracks, w) {
 
   add(4500, (look) => (<>
     <Kick>MP3 NANO</Kick>
-    <Rise delay={450} zoom><Text style={[st.huge, { color: look.hi }]} numberOfLines={1} adjustsFontSizeToFit>WRAPPED</Text></Rise>
+    <Rise delay={450} zoom><Text style={[st.huge, { color: look.hi, fontSize: Math.floor(w * 0.13) }]} numberOfLines={1} adjustsFontSizeToFit>WRAPPED</Text></Rise>
     <Rise delay={1000} zoom><Text style={st.yearBig}>{Y.year}</Text></Rise>
     <Rise delay={1900}><Text style={st.line}>Your year in music. Turn it up.</Text></Rise>
   </>));

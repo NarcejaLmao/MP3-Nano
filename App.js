@@ -13,7 +13,7 @@ import TrackPlayer, { Capability, AppKilledPlaybackBehavior, RepeatMode, State, 
 import * as DocumentPicker from 'expo-document-picker';
 import { load as loadStats, summarize, summarizeYear, statsYears, setTestYear, TEST_YEAR, resetStats, fmtDur, exportStats, importStats, saveNow as saveStatsNow } from './stats';
 import { writeAtomic, readJson } from './storage';
-import Wrapped, { wrappedReady, wrappedDue, markWrappedSeen } from './wrapped';
+import Wrapped, { seasonYear, wrappedReady, wrappedDue, markWrappedSeen } from './wrapped';
 import { splitArtists } from './artists';
 import { applyOrder, sortSongs, sortGroups, addedAt, sortLabel, SORTS } from './order';
 import { dedupeTracks, makeKey, makeSeen } from './dedupe';
@@ -531,7 +531,7 @@ const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'Ju
 const YearStats = ({ Y, accent, onWrapped }) => (
   <View>
     {Y.totalMs > 0 && wrappedReady(Y.year) && <Tap onPress={() => onWrapped(Y.year)} style={[s.mvBtn, { backgroundColor: accent, alignSelf: 'center', marginTop: 8 }]}><Text style={s.mvBtnT}>▶ Play your {Y.year} Wrapped</Text></Tap>}
-    {!wrappedReady(Y.year) && <Text style={s.stSince}>Your {Y.year} Wrapped arrives on December 25.</Text>}
+    {Y.year === new Date().getFullYear() && !wrappedReady(Y.year) && <Text style={s.stSince}>Your {Y.year} Wrapped arrives on December 25.</Text>}
     <Text style={s.stKick}>LISTENING TIME IN {Y.year}</Text>
     <Text style={[s.stBig, { color: accent }]}>{fmtDur(Y.totalMs)}</Text>
     <Text style={s.stSince}>{plural(Y.plays, 'play')}  ·  {plural(Y.activeDays, 'day')} with music</Text>
@@ -1277,7 +1277,7 @@ function Player() {
     return () => sub.remove();
   }, [ready]);
   useEffect(() => { if (ready && !playing) saveResume(true); }, [playing, ready]);
-  // from December 25, Wrapped opens by itself once, when the app is opened or brought back
+  // from December 25 to January 3, Wrapped opens by itself once, when the app is opened or brought back
   useEffect(() => {
     if (!ready) return;
     const check = () => wrappedDue().then((y) => { if (y != null) { markWrappedSeen(y); openWrapped(y); } }).catch(() => {});
@@ -2289,7 +2289,7 @@ function Player() {
 
                 <Text style={s.setSec}>STATS</Text>
                 <SRow label="Listening stats" value="›" onPress={() => { setSettings(false); setTimeout(() => setStatsOpen(true), 300); }} />
-                {wrappedReady(new Date().getFullYear()) && <SRow label={`Your ${new Date().getFullYear()} Wrapped`} value="▶" onPress={() => openWrapped(new Date().getFullYear())} />}
+                {seasonYear() != null && <SRow label={`Your ${seasonYear()} Wrapped`} value="▶" onPress={() => openWrapped(seasonYear())} />}
 
                 <Text style={s.setSec}>BACKUP</Text>
                 <SRow label="Automatic backups" value={ab.error ? '⚠' : ab.folderName ? 'Folder ✓' : 'On'} onPress={() => { setSettings(false); setTimeout(openBackups, 300); }} />
