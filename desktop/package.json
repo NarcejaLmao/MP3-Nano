@@ -1,5 +1,44 @@
 {
   "name": "mp3-nano",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "web": "expo export --platform web --output-dir dist-web",
+    "desktop": "npm run web && electron desktop",
+    "desktop:dist": "node desktop/build.js",
+    "desktop:dist:win": "node desktop/build.js --win"
+  },
+  "dependencies": {
+    "@expo/metro-runtime": "~4.0.1",
+    "expo": "~52.0.0",
+    "expo-asset": "~11.0.5",
+    "expo-blur": "~14.0.3",
+    "expo-constants": "~17.0.8",
+    "expo-document-picker": "~13.0.3",
+    "expo-file-system": "~18.0.12",
+    "expo-font": "~13.0.4",
+    "expo-image-manipulator": "~13.0.6",
+    "expo-image-picker": "~16.0.6",
+    "expo-intent-launcher": "~12.0.2",
+    "expo-linear-gradient": "~14.0.2",
+    "expo-status-bar": "~2.0.1",
+    "jpeg-js": "^0.4.4",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-native": "0.76.9",
+    "react-native-track-player": "4.1.2",
+    "react-native-web": "~0.19.13"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.25.2",
+    "electron": "33.2.1",
+    "electron-builder": "25.1.8"
+  },
   "private": true,
-  "main": "main.js"
+  "description": "A lightweight, offline MP3 player for Android and Linux (aarch64 / x86_64)",
+  "author": "Narceja",
+  "homepage": "https://github.com/NarcejaLmao/MP3-Nano",
+  "license": "MIT"
 }

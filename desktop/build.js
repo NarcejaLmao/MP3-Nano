@@ -15,7 +15,8 @@ const { spawnSync } = require('child_process');
 const root = path.resolve(__dirname, '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const ARCH = process.env.MP3NANO_ARCH || 'arm64';
-const LABEL = { arm64: 'aarch64', x64: 'x86_64' }[ARCH];
+const WIN = process.argv.includes('--win'); // portable .exe instead of the Linux files
+const LABEL = { arm64: WIN ? 'arm64' : 'aarch64', x64: WIN ? 'amd64' : 'x86_64' }[ARCH];
 if (!LABEL) { console.error(`MP3NANO_ARCH must be arm64 or x64, got '${ARCH}'`); process.exit(1); }
 const skipWeb = process.argv.includes('--skip-web');
 
@@ -54,6 +55,13 @@ try {
     license: pkg.license,
     main: 'main.js',
   }, null, 2));
+
+  if (WIN) {
+    rm(path.join(root, 'release'));
+    run('npx', ['electron-builder', '--config', 'electron-builder.config.js', '--win', 'portable', `--${ARCH}`, '--publish', 'never'], { MP3NANO_ARCH_LABEL: LABEL });
+    console.log(`\nBuilt: release/MP3-Nano-v${pkg.version}-windows-${LABEL}.exe`);
+    process.exit(0);
+  }
 
   // 3. AppImage (+ the unpacked app folder the tar.gz is made from)
   rm(path.join(root, 'release'));
