@@ -27,11 +27,14 @@ const fmt = (ms) => { const s = Math.max(0, Math.floor((ms || 0) / 1000)); retur
 // lazily-created Animated.Value (useRef(new Animated.Value()) allocates a throwaway value on every render)
 const useVal = (init) => { const r = useRef(null); if (r.current === null) r.current = new Animated.Value(init); return r.current; };
 
+import { Surface, ThemeBackground, ThemeSettings, surfaceOf, themeAccent, useTheme } from './theme';
+
 /* ---------- surfaces: flat and opaque, no live blur (cheap on low-end GPUs) ---------- */
 const Safe = Platform.OS === 'web' ? View : SafeAreaView; // web's SafeAreaView drops our side padding
-const Glass = ({ style, children, round }) => (
-  <View style={[g.glass, round && { borderRadius: 999 }, style]}>{children}</View>
-);
+const Glass = ({ style, children, round }) => {
+  const surface = React.useContext(Surface);
+  return <View style={[g.glass, round && { borderRadius: 999 }, style, surface && { backgroundColor: surface }]}>{children}</View>;
+};
 
 /* ---------- sleek motion helpers ---------- */
 const APressable = Animated.createAnimatedComponent(Pressable);
@@ -1037,6 +1040,7 @@ function Player() {
   const [menu, setMenu] = useState(false);
   const [group, setGroup] = useState(null);
   const [settings, setSettings] = useState(false);
+  const [theme, saveTheme] = useTheme();
   const [queueOpen, setQueueOpen] = useState(false);
   const [devOn, setDevOn] = useState(false);       // developer settings unlocked (remembered)
   const [devOpen, setDevOpen] = useState(false);
@@ -2037,7 +2041,7 @@ function Player() {
   // only the choices that change something in the list on screen
   const sortChoices = !grouping ? SORTS : SORTS.filter((x) => (tab === 'playlists' ? ['custom', 'title', 'added'] : tab === 'albums' ? ['custom', 'title', 'artist', 'newest', 'oldest', 'added'] : ['custom', 'title', 'newest', 'oldest', 'added']).includes(x.id));
   const art = pal(cur ? cur.name : 'x');
-  const accent = art[0];
+  const accent = themeAccent(theme) || art[0];
   // remembers each song's length (shown in the list); reported by the seek bar, which owns the progress ticks
   const onDur = useCallback((d) => {
     const c = st.current;
@@ -2084,9 +2088,11 @@ function Player() {
   useEffect(() => { setMoving(null); }, [tab, group, q, sort]);
 
   return (
+    <Surface.Provider value={surfaceOf(theme)}>
     <View style={s.root}>
       <StatusBar style="light" />
-      {layers.map((l) => <BgLayer key={l.k} colors={l.colors} op={l.op} />)}
+      {theme.mode === 'default' && layers.map((l) => <BgLayer key={l.k} colors={l.colors} op={l.op} />)}
+      <ThemeBackground theme={theme} />
 
       <Safe style={s.safe}>
         <FlatList
@@ -2231,6 +2237,7 @@ function Player() {
                 <Tap onPress={() => setSettings(false)} hitSlop={10}><Text style={s.back}>Done</Text></Tap>
               </View>
               <ScrollView style={{ maxHeight: 520 }} contentContainerStyle={{ paddingBottom: 28 }}>
+                <ThemeSettings theme={theme} save={saveTheme} styles={s} />
                 <Text style={s.setSec}>PLAYBACK</Text>
                 <SRow label="Shuffle" right={<Switch value={shuffle} onValueChange={(v) => { setShuffle(v); applyShuffle(v); }} trackColor={{ false: 'rgba(255,255,255,0.2)', true: accent }} thumbColor="#fff" />} />
                 <SRow label="Repeat" value={repeat === 'one' ? 'One song' : repeat === 'all' ? 'All songs' : 'Off'} onPress={() => setRepeat(repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off')} />
@@ -2350,6 +2357,7 @@ function Player() {
       </Modal>
       </Safe>
     </View>
+    </Surface.Provider>
   );
 }
 
@@ -2372,7 +2380,7 @@ const s = StyleSheet.create({
   sheetHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 22, paddingTop: 20, paddingBottom: 8 },
   sheetT: { color: '#fff', fontSize: 22, fontWeight: '800' },
   setSec: { color: '#8f93aa', fontSize: 13, fontWeight: '700', paddingHorizontal: 22, paddingTop: 20, paddingBottom: 4 },
-  setRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 50, paddingVertical: 12, marginHorizontal: 12, paddingHorizontal: 10, borderBottomWidth: 1, borderBottomColor: '#2b2e40' },
+  setRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 50, paddingVertical: 12, marginHorizontal: 12, paddingHorizontal: 10, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.1)' },
   setL: { color: '#fff', fontSize: 16, flex: 1, paddingRight: 12 },
   setV: { color: 'rgba(255,255,255,0.6)', fontSize: 15 },
   menuHead: { color: 'rgba(255,255,255,0.5)', fontSize: 12, paddingHorizontal: 18, paddingTop: 10, paddingBottom: 2 },
@@ -2412,12 +2420,12 @@ const s = StyleSheet.create({
   sk: { width: 50, height: 60, alignItems: 'center', justifyContent: 'center' },
   play: { width: 66, height: 66, borderRadius: 33, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', marginHorizontal: 8 },
   pills: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 },
-  pill: { paddingVertical: 8, paddingHorizontal: 11, marginVertical: 3, marginHorizontal: 3, borderRadius: 10, backgroundColor: '#25283a' },
+  pill: { paddingVertical: 8, paddingHorizontal: 11, marginVertical: 3, marginHorizontal: 3, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.09)' },
   pillOn: { backgroundColor: '#fff' },
   pillT: { color: '#c9cbdb', fontSize: 13, fontWeight: '600' },
   pillTOn: { color: '#10111a' },
   list: { flex: 1 },
-  search: { marginTop: 14, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 12, backgroundColor: '#1b1d2a', color: '#fff', fontSize: 15 },
+  search: { marginTop: 14, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.3)', color: '#fff', fontSize: 15 },
   empty: { color: 'rgba(255,255,255,0.55)', textAlign: 'center', marginTop: 30, paddingHorizontal: 20 },
   row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 9, paddingHorizontal: 10, marginVertical: 1, borderRadius: 12, borderWidth: 1, borderColor: 'transparent' },
   handle: { paddingHorizontal: 12, paddingVertical: 10, marginLeft: 4 },
@@ -2466,7 +2474,7 @@ const s = StyleSheet.create({
   stAll: { fontSize: 13, fontWeight: '700' },
   stSec: { color: 'rgba(255,255,255,0.5)', fontSize: 12, letterSpacing: 1, marginTop: 22, marginBottom: 8 },
   tiles: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 18 },
-  tile: { width: '48%', paddingVertical: 12, paddingHorizontal: 14, marginBottom: 10, borderRadius: 12, backgroundColor: '#25283a' },
+  tile: { width: '48%', paddingVertical: 12, paddingHorizontal: 14, marginBottom: 10, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.09)' },
   tileV: { color: '#fff', fontSize: 20, fontWeight: '800' },
   tileL: { color: 'rgba(255,255,255,0.55)', fontSize: 12, marginTop: 2 },
   chart: { flexDirection: 'row', justifyContent: 'space-between' },
