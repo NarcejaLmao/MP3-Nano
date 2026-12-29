@@ -236,7 +236,7 @@ const TrackPlayer = {
   async play() {
     if (index < 0 || !audio) return;
     wantPlay = true;
-    if (state === State.Ended) { audio.currentTime = 0; }
+    if (state === State.Ended && audio.ended) { audio.currentTime = 0; } // a seek made after the end is kept
     if (state === State.Error) { load(index); return; }
     if (state !== State.Playing) setState(State.Buffering);
     await playNow();
