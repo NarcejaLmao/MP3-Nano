@@ -525,7 +525,7 @@ const RankRow = ({ n, title, sub, right }) => (
   </View>
 );
 
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 // One year's numbers, inside the stats sheet.
 const YearStats = ({ Y, accent, onWrapped }) => (
@@ -539,8 +539,8 @@ const YearStats = ({ Y, accent, onWrapped }) => (
       <Tile v={String(Y.uniqueSongs)} l="Songs" />
       <Tile v={String(Y.uniqueArtists)} l="Artists" />
       <Tile v={plural(Y.longestStreak, 'day')} l="Longest streak" />
-      <Tile v={Y.bestDay ? fmtDur(Y.bestDay.ms) : '–'} l={Y.bestDay ? `Best day (${MONTHS[Number(Y.bestDay.day.slice(5, 7)) - 1].slice(0, 3)} ${Number(Y.bestDay.day.slice(8))})` : 'Best day'} />
-      <Tile v={Y.topMonth ? MONTHS[Y.topMonth.month] : '–'} l="Top month" />
+      <Tile v={Y.bestDay ? fmtDur(Y.bestDay.ms) : '–'} l={Y.bestDay ? `Best day (${MONTH_NAMES[Number(Y.bestDay.day.slice(5, 7)) - 1].slice(0, 3)} ${Number(Y.bestDay.day.slice(8))})` : 'Best day'} />
+      <Tile v={Y.topMonth ? MONTH_NAMES[Y.topMonth.month] : '–'} l="Top month" />
     </View>
     {!Y.topSong && <Text style={s.stEmpty}>No song details were saved for this year.</Text>}
     {Y.topSong && <Text style={s.stSec}>TOP 5 SONGS</Text>}
