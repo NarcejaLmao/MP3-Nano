@@ -1111,18 +1111,35 @@ function Player() {
       if (duration) { await TrackPlayer.seekTo(Math.max(0, Math.min(duration - 0.5, position + ms / 1000))); saveResume(true); }
     } catch (e) {}
   };
-  const applyShuffle = async (on) => {
+  const shuffleJob = useRef(Promise.resolve()); // quick on/off taps run one after another, never interleaved
+  const applyShuffle = (on) => (shuffleJob.current = shuffleJob.current.then(async () => {
     try {
       const ci = await TrackPlayer.getActiveTrackIndex();
       if (ci == null) return;
       const q = await TrackPlayer.getQueue();
-      // un-shuffling restores the order of the list that was queued (A–Z, a playlist, a filtered view), not the library order
+      if (on) {
+        await TrackPlayer.removeUpcomingTracks();
+        await TrackPlayer.add(shuffleArr(q.slice(ci + 1)));
+        return;
+      }
+      // Un-shuffling restores the order of the list that was queued (A–Z, a playlist, a filtered view), not the library order.
+      // The whole queue is put back around the current song, which keeps playing, so the song after it in the list comes next.
       const order = queueOrder.current || st.current.tracks.map((x) => x.uri);
-      const rest = q.slice(ci + 1);
+      const rank = new Map(order.map((u, i) => [u, i]));
+      // where we are in the list: the current song, or the last one before it that is in the list
+      let k = ci;
+      while (k >= 0 && !rank.has(q[k].id)) k--;
+      const here = k >= 0 ? rank.get(q[k].id) : -1;
+      const listed = q.filter((x, i) => i !== ci && rank.has(x.id)).sort((a, b) => rank.get(a.id) - rank.get(b.id));
+      // songs from outside the list (added with "Play next") stay on the side of the current song they were on
+      const before = [...q.slice(0, ci).filter((x) => !rank.has(x.id)), ...listed.filter((x) => rank.get(x.id) <= here)];
+      const after = [...q.slice(ci + 1).filter((x) => !rank.has(x.id)), ...listed.filter((x) => rank.get(x.id) > here)];
       await TrackPlayer.removeUpcomingTracks();
-      await TrackPlayer.add(on ? shuffleArr(rest) : [...rest].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)));
+      if (ci > 0) await TrackPlayer.remove([...Array(ci).keys()]);
+      if (before.length) await TrackPlayer.add(before, 0);
+      if (after.length) await TrackPlayer.add(after);
     } catch (e) {}
-  };
+  }));
   const cycleRate = () => setRate(RATES[(RATES.indexOf(rate) + 1) % RATES.length]);
   const cycleSleep = () => {
     const n = SLEEPS[(SLEEPS.indexOf(sleep) + 1) % SLEEPS.length];
