@@ -13,6 +13,7 @@ import TrackPlayer, { Capability, AppKilledPlaybackBehavior, RepeatMode, State, 
 import * as DocumentPicker from 'expo-document-picker';
 import { load as loadStats, summarize, summarizeYear, statsYears, setTestYear, TEST_YEAR, resetStats, fmtDur, exportStats, importStats, saveNow as saveStatsNow } from './stats';
 import { writeAtomic, readJson } from './storage';
+import Wrapped, { wrappedReady, wrappedDue, markWrappedSeen } from './wrapped';
 import { splitArtists } from './artists';
 import { applyOrder, sortSongs, sortGroups, addedAt, sortLabel, SORTS } from './order';
 import { dedupeTracks, makeKey, makeSeen } from './dedupe';
@@ -527,8 +528,10 @@ const RankRow = ({ n, title, sub, right }) => (
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 // One year's numbers, inside the stats sheet.
-const YearStats = ({ Y, accent }) => (
+const YearStats = ({ Y, accent, onWrapped }) => (
   <View>
+    {Y.totalMs > 0 && wrappedReady(Y.year) && <Tap onPress={() => onWrapped(Y.year)} style={[s.mvBtn, { backgroundColor: accent, alignSelf: 'center', marginTop: 8 }]}><Text style={s.mvBtnT}>▶ Play your {Y.year} Wrapped</Text></Tap>}
+    {!wrappedReady(Y.year) && <Text style={s.stSince}>Your {Y.year} Wrapped arrives on December 25.</Text>}
     <Text style={s.stKick}>LISTENING TIME IN {Y.year}</Text>
     <Text style={[s.stBig, { color: accent }]}>{fmtDur(Y.totalMs)}</Text>
     <Text style={s.stSince}>{plural(Y.plays, 'play')}  ·  {plural(Y.activeDays, 'day')} with music</Text>
@@ -553,7 +556,7 @@ const YearStats = ({ Y, accent }) => (
 const DEV_FILE = FileSystem.documentDirectory + 'dev.json';
 const DEV_TAPS = 5;
 
-const DevSheet = ({ visible, onClose, onLock, libraryFile, songCount }) => {
+const DevSheet = ({ visible, onClose, onLock, onWrapped, libraryFile, songCount }) => {
   const [info, setInfo] = useState(null);
   const [showQueue, setShowQueue] = useState(false);
   const [note, setNote] = useState('');
@@ -609,6 +612,8 @@ const DevSheet = ({ visible, onClose, onLock, libraryFile, songCount }) => {
               </View> : null}
 
               <Text style={s.setSec}>WRAPPED TESTING</Text>
+              <SRow label="Play Wrapped (this year)" value="›" onPress={() => { const y = new Date().getFullYear(); if (summarizeYear(y).totalMs) onWrapped(y); else setNote(`No listening saved for ${y} yet. Try the test data.`); }} />
+              <SRow label="Play Wrapped (test data)" value="›" onPress={() => run(async () => { await setTestYear(true); onWrapped(TEST_YEAR); }, '')} />
               <SRow label={`Add test year (${TEST_YEAR})`} value="›" onPress={() => run(() => setTestYear(true), `Added. Open Listening stats and pick ${TEST_YEAR}.`)} />
               {info && info.test ? <SRow label="Remove test year" danger onPress={() => run(() => setTestYear(false), 'Test year removed')} /> : null}
 
@@ -629,7 +634,7 @@ const DevSheet = ({ visible, onClose, onLock, libraryFile, songCount }) => {
 };
 
 // Memoised so the player's twice-a-second re-renders don't touch it; numbers refresh every few seconds.
-const StatsSheet = React.memo(({ visible, onClose, accent, libUris }) => {
+const StatsSheet = React.memo(({ visible, onClose, onWrapped, accent, libUris }) => {
   const [S, setS] = useState(null);
   const [full, setFull] = useState(null); // 'songs' | 'artists' | a year (number) | null
   const [lim, setLim] = useState(40); // rows of the full lists drawn so far (up to 300); more are added while scrolling, so opening them is instant
@@ -665,7 +670,7 @@ const StatsSheet = React.memo(({ visible, onClose, accent, libUris }) => {
               <Tap onPress={onClose} hitSlop={10}><Text style={s.back}>Done</Text></Tap>
             </View>
             <ScrollView ref={sc} scrollEventThrottle={100} onScroll={full && !Y ? (e) => { const m = e.nativeEvent; if (m.contentOffset.y + m.layoutMeasurement.height > m.contentSize.height - 500) setLim((l) => (l >= 300 ? l : l + 40)); } : undefined} style={{ maxHeight: Math.min(560, winH * 0.75) }} nestedScrollEnabled bounces overScrollMode="always" contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: 28 }}>
-              {!S ? <Text style={s.stEmpty}>Loading…</Text> : Y ? <YearStats Y={Y} accent={accent} /> : full ? <View>
+              {!S ? <Text style={s.stEmpty}>Loading…</Text> : Y ? <YearStats Y={Y} accent={accent} onWrapped={onWrapped} /> : full ? <View>
                 <Text style={s.stKick}>{full === 'songs' ? `${S.allSongs.length} SONGS  ·  MOST LISTENED FIRST` : `${S.allArtists.length} ARTISTS  ·  MOST LISTENED FIRST`}</Text>
                 {full === 'songs'
                   ? S.allSongs.slice(0, Math.min(300, lim)).map((t, i) => <RankRow key={t.id} n={i + 1} title={t.name} sub={t.artist || 'Unknown artist'} right={`${fmtDur(t.ms)}  ·  ${t.plays}×`} />)
@@ -1009,6 +1014,9 @@ function Player() {
   const [devOpen, setDevOpen] = useState(false);
   const [devLeft, setDevLeft] = useState(DEV_TAPS); // taps still needed on the version row
   const devTimer = useRef(null);
+  const [wrappedYear, setWrappedYear] = useState(null); // the Wrapped being played, or null
+  // close whichever sheet asked for it first: two modals changing at once can leave the screen stuck on Android
+  const openWrapped = useCallback((y) => { setStatsOpen(false); setDevOpen(false); setSettings(false); setTimeout(() => setWrappedYear(y), 350); }, []);
   useEffect(() => { readJson(DEV_FILE).then((d) => { if (d && d.on) setDevOn(true); }).catch(() => {}); return () => clearTimeout(devTimer.current); }, []);
   const saveDev = (on) => { setDevOn(on); writeAtomic(DEV_FILE, JSON.stringify({ on })).catch(() => {}); };
   const tapVersion = () => {
@@ -1192,6 +1200,14 @@ function Player() {
     return () => sub.remove();
   }, [ready]);
   useEffect(() => { if (ready && !playing) saveResume(true); }, [playing, ready]);
+  // from December 25, Wrapped opens by itself once, when the app is opened or brought back
+  useEffect(() => {
+    if (!ready) return;
+    const check = () => wrappedDue().then((y) => { if (y != null) { markWrappedSeen(y); openWrapped(y); } }).catch(() => {});
+    check();
+    const sub = AppState.addEventListener('change', (x) => { if (x === 'active') check(); });
+    return () => sub.remove();
+  }, [ready]);
   useEffect(() => {
     if (!ready) return;
     TrackPlayer.setRepeatMode(REPEAT[repeat]).catch(() => {});
@@ -1974,7 +1990,7 @@ function Player() {
       if (finished) { rot.setValue(0); if (st.current.playing) spin(); }
     });
   });
-  useEffect(() => { if (playing && !statsOpen && !lyricsFor) spin(); else rot.stopAnimation(); }, [playing, statsOpen, lyricsFor]);
+  useEffect(() => { if (playing && !statsOpen && !lyricsFor && wrappedYear == null) spin(); else rot.stopAnimation(); }, [playing, statsOpen, lyricsFor, wrappedYear]);
 
   const spinDeg = rot.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
   const enterStyle = { opacity: enter, transform: [{ translateY: enter.interpolate({ inputRange: [0, 1], outputRange: [28, 0] }) }] };
@@ -1997,7 +2013,7 @@ function Player() {
     <View style={s.root}>
       <StatusBar style="light" />
       <LinearGradient colors={['#0a0920', '#15113a', '#0a0920']} style={StyleSheet.absoluteFill} />
-      {layers.map((l) => <BgLayer key={l.k} colors={l.colors} op={l.op} paused={statsOpen || !!lyricsFor} />)}
+      {layers.map((l) => <BgLayer key={l.k} colors={l.colors} op={l.op} paused={statsOpen || !!lyricsFor || wrappedYear != null} />)}
       {USE_BLUR && <BlurView pointerEvents="none" intensity={80} tint="dark" experimentalBlurMethod="dimezisBlurView" style={StyleSheet.absoluteFill} />}
 
       <SafeAreaView style={s.safe}>
@@ -2164,6 +2180,7 @@ function Player() {
 
                 <Text style={s.setSec}>STATS</Text>
                 <SRow label="Listening stats" value="›" onPress={() => { setSettings(false); setTimeout(() => setStatsOpen(true), 300); }} />
+                {wrappedReady(new Date().getFullYear()) && <SRow label={`Your ${new Date().getFullYear()} Wrapped`} value="▶" onPress={() => openWrapped(new Date().getFullYear())} />}
 
                 <Text style={s.setSec}>BACKUP</Text>
                 <SRow label="Automatic backups" value={ab.error ? '⚠' : ab.folderName ? 'Folder ✓' : 'On'} onPress={() => { setSettings(false); setTimeout(openBackups, 300); }} />
@@ -2196,7 +2213,7 @@ function Player() {
           )}
         </Pressable>
       </Modal>
-      <DevSheet visible={devOpen} onClose={() => setDevOpen(false)} onLock={() => { setDevOpen(false); saveDev(false); }} libraryFile={STORE} songCount={tracks.length} />
+      <DevSheet visible={devOpen} onClose={() => setDevOpen(false)} onLock={() => { setDevOpen(false); saveDev(false); }} onWrapped={openWrapped} libraryFile={STORE} songCount={tracks.length} />
       <ActionSheet data={sheetData()} onClose={() => setSheet(null)} />
       <Modal hardwareAccelerated visible={!!picker} transparent animationType="slide" onRequestClose={() => setPicker(null)}>
         <Pressable style={s.sheetBack} onPress={() => setPicker(null)}>
@@ -2232,7 +2249,8 @@ function Player() {
           </Pressable>
         </Pressable>
       </Modal>
-      <StatsSheet visible={statsOpen} onClose={closeStats} accent={accent} libUris={libUris} />
+      <StatsSheet visible={statsOpen} onClose={closeStats} onWrapped={openWrapped} accent={accent} libUris={libUris} />
+        <Wrapped year={wrappedYear} tracks={tracks} onClose={() => setWrappedYear(null)} />
       <LyricsSheet track={lyricsFor} onClose={closeLyrics} onFind={lookupLyrics} auto={onlineLyrics} />
       <Modal hardwareAccelerated visible={menu} transparent animationType="fade" onRequestClose={() => setMenu(false)}>
         <Pressable style={{ flex: 1 }} onPress={() => setMenu(false)}>

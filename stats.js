@@ -296,7 +296,7 @@ export const summarizeYear = (year) => {
   });
   const m = months.indexOf(Math.max(...months));
   return {
-    year, totalMs, plays: y.plays,
+    year, totalMs, plays: y.plays, songs, // songs: all of them, for finding artwork
     topSong: songs[0] || null, topSongs: songs.slice(0, 5),
     topArtist: artists[0] || null, topArtists: artists.slice(0, 5),
     topAlbum: albums[0] || null, topAlbums: albums.slice(0, 5),
