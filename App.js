@@ -552,6 +552,67 @@ const YearStats = ({ Y, accent, onWrapped }) => (
   </View>
 );
 
+// What is playing and what comes after it: first the songs added with "Play next", then the rest of the list.
+const QueueSheet = ({ visible, onClose, queued, onPlay, onRemove, onClear }) => {
+  const [data, setData] = useState(null);
+  const winH = useWindowDimensions().height;
+  const refresh = useRef(() => {});
+  useEffect(() => {
+    if (!visible) { setData(null); return; }
+    let on = true;
+    refresh.current = async () => {
+      try {
+        const q = await TrackPlayer.getQueue();
+        const ci = await TrackPlayer.getActiveTrackIndex();
+        if (!on || ci == null) return;
+        const up = q.slice(ci + 1);
+        setData({ now: q[ci], waiting: up.filter((x) => queued.current.has(x.id)), rest: up.filter((x) => !queued.current.has(x.id)) });
+      } catch (e) {}
+    };
+    refresh.current();
+    const id = setInterval(() => refresh.current(), 1000);
+    return () => { on = false; clearInterval(id); };
+  }, [visible]);
+  if (!visible) return null;
+  const act = (p) => p.then(() => refresh.current());
+  const row = (t) => (
+    <View key={t.id} style={s.folderRow}>
+      <Tap onPress={() => act(onPlay(t.id))} style={{ flex: 1, marginRight: 12 }}>
+        <Text style={s.setL} numberOfLines={1}>{t.title || 'Unknown'}</Text>
+        <Text style={s.rowSub} numberOfLines={1}>{t.artist || 'Unknown artist'}</Text>
+      </Tap>
+      <Tap onPress={() => act(onRemove(t.id))} hitSlop={10}><Text style={s.folderX}>✕</Text></Tap>
+    </View>
+  );
+  return (
+    <Modal hardwareAccelerated visible transparent animationType="slide" onRequestClose={onClose}>
+      <View style={s.sheetBack}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        <View style={s.sheet}>
+          <Glass intensity={70} style={{ borderTopLeftRadius: 26, borderTopRightRadius: 26, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, overflow: 'hidden' }}>
+            <View style={s.sheetHead}>
+              <Text style={s.sheetT}>Queue</Text>
+              <Tap onPress={onClose} hitSlop={10}><Text style={s.back}>Done</Text></Tap>
+            </View>
+            <ScrollView style={{ maxHeight: Math.min(560, winH * 0.75) }} contentContainerStyle={{ paddingBottom: 28 }} nestedScrollEnabled>
+              {!data ? <Text style={[s.stEmpty, { paddingHorizontal: 22 }]}>Nothing is playing.</Text> : <View>
+                <Text style={s.setSec}>NOW PLAYING</Text>
+                <SRow label={data.now.title || 'Unknown'} />
+                <Text style={s.setSec}>NEXT IN QUEUE</Text>
+                {data.waiting.length ? data.waiting.map(row) : <Text style={[s.rowSub, { paddingHorizontal: 22 }]}>Hold a song and choose "Play next" to add it here.</Text>}
+                {data.waiting.length > 0 && <SRow label="Clear queue" danger onPress={() => act(onClear())} />}
+                {data.rest.length > 0 && <Text style={s.setSec}>AFTER THAT</Text>}
+                {data.rest.slice(0, 100).map(row)}
+                {data.rest.length > 100 && <Text style={[s.rowSub, { paddingHorizontal: 22 }]}>+ {data.rest.length - 100} more</Text>}
+              </View>}
+            </ScrollView>
+          </Glass>
+        </View>
+      </View>
+    </Modal>
+  );
+};
+
 // Developer settings: hidden until the version row in Settings is tapped 5 times. For debugging and testing.
 const DEV_FILE = FileSystem.documentDirectory + 'dev.json';
 const DEV_TAPS = 5;
@@ -1010,6 +1071,7 @@ function Player() {
   const [menu, setMenu] = useState(false);
   const [group, setGroup] = useState(null);
   const [settings, setSettings] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
   const [devOn, setDevOn] = useState(false);       // developer settings unlocked (remembered)
   const [devOpen, setDevOpen] = useState(false);
   const [devLeft, setDevLeft] = useState(DEV_TAPS); // taps still needed on the version row
@@ -1070,6 +1132,10 @@ function Player() {
     } catch (e) { setUpdMsg(e && e.message ? `Check failed: ${e.message}` : 'Check failed'); }
   };
   const sleepTimer = useRef(null);
+  const queued = useRef(new Set()); // uris added with "Play next" that haven't played yet
+  const playedFromQueue = useRef(new Set());
+  const queueJob = useRef(Promise.resolve());
+  const editQueue = (fn) => (queueJob.current = queueJob.current.then(fn).catch(() => {})); // queue changes run one at a time
   const queueOrder = useRef(null); // uris of the list the queue was built from, in its own order (what turning Shuffle off goes back to)
 
   const lastSaved = useRef(null);
@@ -1117,7 +1183,15 @@ function Player() {
     const first = list.find((x) => x.uri === startUri);
     const q = sh && first ? [first, ...shuffleArr(list.filter((x) => x.uri !== startUri))] : list;
     queueOrder.current = list.map((x) => x.uri);
-    if (!sh && !o.pos) {
+    // songs waiting in the queue stay next in line when another song or list is started
+    let waiting = [];
+    try {
+      const cq = await TrackPlayer.getQueue();
+      const ci = await TrackPlayer.getActiveTrackIndex();
+      waiting = cq.filter((x, k) => k > ci && x.id !== startUri && queued.current.has(x.id));
+    } catch (e) {}
+    queued.current.delete(startUri);
+    if (!sh && !o.pos && !waiting.length) {
       // same list already queued in the same order: just jump to the song instead of rebuilding the whole queue
       try {
         const cq = await TrackPlayer.getQueue();
@@ -1130,9 +1204,12 @@ function Player() {
     suspendResume(true);
     try {
       await TrackPlayer.reset();
-      await TrackPlayer.add(q.map(toRn));
-      const at = Math.max(0, q.findIndex((x) => x.uri === startUri));
+      const held = new Set(waiting.map((x) => x.id));
+      const rest = q.filter((x) => !held.has(x.uri));
+      await TrackPlayer.add(rest.map(toRn));
+      const at = Math.max(0, rest.findIndex((x) => x.uri === startUri));
       if (at) await TrackPlayer.skip(at);
+      if (waiting.length) await TrackPlayer.add(waiting, at + 1);
       if (o.pos) await restorePosition(startUri, o.pos); // waits for the file to load and checks the seek really landed
       if (o.play) await TrackPlayer.play();
     } finally { suspendResume(false); }
@@ -1215,6 +1292,7 @@ function Player() {
   }, [repeat, rate, ready]);
   useEffect(() => { Animated.spring(scale, { toValue: playing ? 1 : 0.88, useNativeDriver: true, friction: 6 }).start(); }, [playing]);
   useTrackPlayerEvents([Event.PlaybackError], () => flash("Couldn't play this file"));
+  useTrackPlayerEvents([Event.PlaybackActiveTrackChanged], (e) => { if (e.track && queued.current.delete(e.track.id)) playedFromQueue.current.add(e.track.id); }); // it has had its turn
 
 
   const playAt = async (i) => {
@@ -1249,15 +1327,16 @@ function Player() {
       if (duration) { await TrackPlayer.seekTo(Math.max(0, Math.min(duration - 0.5, position + ms / 1000))); saveResume(true); }
     } catch (e) {}
   };
-  const shuffleJob = useRef(Promise.resolve()); // quick on/off taps run one after another, never interleaved
-  const applyShuffle = (on) => (shuffleJob.current = shuffleJob.current.then(async () => {
+  const applyShuffle = (on) => editQueue(async () => {
     try {
       const ci = await TrackPlayer.getActiveTrackIndex();
       if (ci == null) return;
       const q = await TrackPlayer.getQueue();
+      const waiting = q.slice(ci + 1).filter((x) => queued.current.has(x.id)); // these keep their place and order
+      const queuedNow = playedFromQueue.current; // a song played from the queue doesn't say where we are in the list
       if (on) {
         await TrackPlayer.removeUpcomingTracks();
-        await TrackPlayer.add(shuffleArr(q.slice(ci + 1)));
+        await TrackPlayer.add([...waiting, ...shuffleArr(q.slice(ci + 1).filter((x) => !queued.current.has(x.id)))]);
         return;
       }
       // Un-shuffling restores the order of the list that was queued (A–Z, a playlist, a filtered view), not the library order.
@@ -1266,18 +1345,18 @@ function Player() {
       const rank = new Map(order.map((u, i) => [u, i]));
       // where we are in the list: the current song, or the last one before it that is in the list
       let k = ci;
-      while (k >= 0 && !rank.has(q[k].id)) k--;
+      while (k >= 0 && (!rank.has(q[k].id) || queuedNow.has(q[k].id))) k--;
       const here = k >= 0 ? rank.get(q[k].id) : -1;
-      const listed = q.filter((x, i) => i !== ci && rank.has(x.id)).sort((a, b) => rank.get(a.id) - rank.get(b.id));
+      const listed = q.filter((x, i) => i !== ci && rank.has(x.id) && !waiting.includes(x)).sort((a, b) => rank.get(a.id) - rank.get(b.id));
       // songs from outside the list (added with "Play next") stay on the side of the current song they were on
       const before = [...q.slice(0, ci).filter((x) => !rank.has(x.id)), ...listed.filter((x) => rank.get(x.id) <= here)];
-      const after = [...q.slice(ci + 1).filter((x) => !rank.has(x.id)), ...listed.filter((x) => rank.get(x.id) > here)];
+      const after = [...waiting, ...q.slice(ci + 1).filter((x) => !rank.has(x.id) && !waiting.includes(x)), ...listed.filter((x) => rank.get(x.id) > here)];
       await TrackPlayer.removeUpcomingTracks();
       if (ci > 0) await TrackPlayer.remove([...Array(ci).keys()]);
       if (before.length) await TrackPlayer.add(before, 0);
       if (after.length) await TrackPlayer.add(after);
     } catch (e) {}
-  }));
+  });
   const cycleRate = () => setRate(RATES[(RATES.indexOf(rate) + 1) % RATES.length]);
   const cycleSleep = () => {
     const n = SLEEPS[(SLEEPS.indexOf(sleep) + 1) % SLEEPS.length];
@@ -1404,20 +1483,49 @@ function Player() {
       await loadQueue(list, start.uri, { play: true, ...(shuf ? { sh: true } : {}) });
     } catch (e) { setMsg("Couldn't play this folder"); }
   };
-  const playNext = async (i) => {
+  // "Play next" lines songs up: they play after the current one, in the order they were added.
+  const playNext = (i) => editQueue(async () => {
     const t = st.current.tracks[i];
     if (!t) return;
-    if (!st.current.active) { playAt(i); return; }
+    if (!st.current.active) { await playAt(i); return; }
     if (st.current.active.id === t.uri) { flash('Already playing'); return; }
     try {
       const q = await TrackPlayer.getQueue();
       const qi = q.findIndex((x) => x.id === t.uri);
       if (qi >= 0) await TrackPlayer.remove(qi);
+      const rest = await TrackPlayer.getQueue();
       const ci = await TrackPlayer.getActiveTrackIndex();
-      await TrackPlayer.add(toRn(t), (ci == null ? -1 : ci) + 1);
-      flash(`Playing next: ${t.name}`);
+      queued.current.delete(t.uri);
+      let at = (ci == null ? -1 : ci) + 1;
+      while (at < rest.length && queued.current.has(rest[at].id)) at++; // behind the ones already waiting
+      await TrackPlayer.add(toRn(t), at);
+      queued.current.add(t.uri);
+      flash(`Added to queue: ${t.name}`);
     } catch (e) { flash("Couldn't queue that song"); }
-  };
+  });
+  // Tapping a song in the queue view plays it now. Songs still waiting in the queue stay next in line.
+  const playFromQueue = (id) => editQueue(async () => {
+    const q = await TrackPlayer.getQueue();
+    const ci = await TrackPlayer.getActiveTrackIndex();
+    const waiting = q.map((x, k) => k).filter((k) => k > ci && q[k].id !== id && queued.current.has(q[k].id));
+    if (waiting.length) await TrackPlayer.remove(waiting);
+    const at = (await TrackPlayer.getQueue()).findIndex((x) => x.id === id);
+    if (at >= 0) { if (queued.current.delete(id)) playedFromQueue.current.add(id); await TrackPlayer.skip(at); }
+    if (waiting.length) await TrackPlayer.add(waiting.map((k) => q[k]), (await TrackPlayer.getActiveTrackIndex()) + 1);
+    await TrackPlayer.play();
+  });
+  const removeFromQueue = (id) => editQueue(async () => {
+    const at = (await TrackPlayer.getQueue()).findIndex((x) => x.id === id);
+    if (at >= 0 && at !== (await TrackPlayer.getActiveTrackIndex())) await TrackPlayer.remove(at);
+    queued.current.delete(id);
+  });
+  const clearQueue = () => editQueue(async () => {
+    const q = await TrackPlayer.getQueue();
+    const ci = await TrackPlayer.getActiveTrackIndex();
+    const waiting = q.map((x, k) => k).filter((k) => k > ci && queued.current.has(q[k].id));
+    if (waiting.length) await TrackPlayer.remove(waiting);
+    queued.current.clear();
+  });
 
 
   /* ----- lyrics from the internet (only for songs whose tags have none) ----- */
@@ -2097,6 +2205,7 @@ function Player() {
               <Pill on={rate !== 1} label={`${rate}x`} onPress={cycleRate} />
               <Pill on={sleep > 0} label={sleep ? `Sleep ${sleep}m` : 'Sleep'} onPress={cycleSleep} />
               {cur ? <Pill on={false} label="Lyrics" onPress={() => setLyricsFor(cur)} /> : null}
+              {cur ? <Pill on={false} label="Queue" onPress={() => setQueueOpen(true)} /> : null}
             </View>
           </Glass>
         </Animated.View>
@@ -2214,6 +2323,7 @@ function Player() {
         </Pressable>
       </Modal>
       <DevSheet visible={devOpen} onClose={() => setDevOpen(false)} onLock={() => { setDevOpen(false); saveDev(false); }} onWrapped={openWrapped} libraryFile={STORE} songCount={tracks.length} />
+      <QueueSheet visible={queueOpen} onClose={() => setQueueOpen(false)} queued={queued} onPlay={playFromQueue} onRemove={removeFromQueue} onClear={clearQueue} />
       <ActionSheet data={sheetData()} onClose={() => setSheet(null)} />
       <Modal hardwareAccelerated visible={!!picker} transparent animationType="slide" onRequestClose={() => setPicker(null)}>
         <Pressable style={s.sheetBack} onPress={() => setPicker(null)}>
