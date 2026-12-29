@@ -12,9 +12,18 @@ const KEEP = [
 ];
 
 // ";" and "/" (with or without spaces) always split. The rest only split between words.
-const SEP = /\s*[;\/]\s*|\s*,\s+|\s+(?:feat\.?|ft\.?|featuring|with|vs\.?|x)\s+|\s+&\s+|\s+and\s+|\s*\(\s*(?:feat\.?|ft\.?|featuring|with)\s+|\s*\)\s*/i;
+const SEP = /\s*[;\/]\s*|\s*,\s+|\s+(?:feat\.?|ft\.?|featuring|with|vs\.?|x)\s+|\s+&\s+|\s+and\s+|\s*\(\s*(?:feat\.?|ft\.?|featuring|with)\s+/i;
 
-const clean = (s) => s.replace(/^[\s,;&()]+|[\s,;&()]+$/g, '').trim();
+// "(feat. B)" loses its brackets before splitting. Other brackets are part of the name ("Phoenix (FR)", "(G)I-DLE").
+const FEAT_GROUP = /\(\s*((?:feat\.?|ft\.?|featuring|with)\s+(?:[^()]|\([^()]*\))*)\)/gi;
+
+// Trims separators from the ends, and any bracket left without its partner.
+const clean = (s) => {
+  let v = s.replace(/^[\s,;&]+|[\s,;&]+$/g, '');
+  if (!v.includes(')')) v = v.replace(/[\s(]+/g, (m, i, all) => (i === 0 || i + m.length === all.length ? '' : m));
+  if (!v.includes('(')) v = v.replace(/^[\s)]+|[\s)]+$/g, '');
+  return v.trim();
+};
 
 export function splitArtists(raw) {
   const full = String(raw || '').trim();
@@ -43,6 +52,6 @@ export function splitArtists(raw) {
       i = lower().indexOf(name);
     }
   });
-  rest.split(SEP).forEach(add);
+  rest.replace(FEAT_GROUP, ' $1 ').split(SEP).forEach(add);
   return out.length ? out : [full];
 }
