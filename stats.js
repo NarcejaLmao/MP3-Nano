@@ -182,6 +182,7 @@ export const startTracking = () => {
     try {
       const st = await TrackPlayer.getPlaybackState();
       cur = toCur(await TrackPlayer.getActiveTrack());
+      if (cur && cur.id !== sess.id) newSess(cur.id); // so a later re-announcement of this song isn't a new listen
       if (st.state === State.Playing && !playing) { playing = true; lastTick = Date.now(); }
     } catch (e) { /* player not set up yet */ }
   })();
