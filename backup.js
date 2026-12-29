@@ -181,6 +181,24 @@ export function pendingCount(p) {
   return ids.size;
 }
 
+// Combines two pending records, so merging another backup doesn't forget songs an earlier one is still waiting for.
+export function mergePending(a, b) {
+  if (!a || !b) return b || a || null;
+  const byName = new Map();
+  for (const p of [...(a.playlists || []), ...(b.playlists || [])]) {
+    const k = p.name.toLowerCase();
+    const have = byName.get(k);
+    byName.set(k, { name: have ? have.name : p.name, songs: [...new Set([...(have ? have.songs : []), ...p.songs])] });
+  }
+  return {
+    ...b,
+    createdAt: Math.max(num(a.createdAt), num(b.createdAt)),
+    songs: { ...a.songs, ...b.songs },
+    favorites: [...new Set([...(a.favorites || []), ...(b.favorites || [])])],
+    playlists: [...byName.values()],
+  };
+}
+
 // Works out what restoring `backup` would do for the songs in `tracks`. Pure: changes nothing.
 //
 // opts.mode      'replace' (default): playlists/favorites/stats/preferences become what the backup says.

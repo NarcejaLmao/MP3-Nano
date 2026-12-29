@@ -17,7 +17,7 @@ import { splitArtists } from './artists';
 import { applyOrder, sortSongs, sortGroups, addedAt, sortLabel, SORTS } from './order';
 import { dedupeTracks, makeKey, makeSeen } from './dedupe';
 import { parseUslt, findLyricsOnline, parseLrc, isSynced, activeLine, stripTimestamps } from './lyrics';
-import { buildBackup, parseBackup, applyBackup, describeBackup, pendingCount } from './backup';
+import { buildBackup, parseBackup, applyBackup, describeBackup, pendingCount, mergePending } from './backup';
 import { runAuto, setFolder as setBackupFolder, clearFolder as clearBackupFolder, snapshotBeforeRestore, listSnapshots, readSnapshot, getStatus as backupStatus, stamp as backupStamp, whenLabel } from './autobackup';
 
 const PAL = [['#ff6a88', '#ff99ac'], ['#5ee7df', '#b490ca'], ['#f6d365', '#fda085'], ['#667eea', '#764ba2'], ['#43e97b', '#38f9d7'], ['#fa709a', '#fee140']];
@@ -1810,7 +1810,7 @@ function Player() {
       if (r.prefs.autoSync !== undefined) setAutoSync(r.prefs.autoSync);
       if (r.prefs.sort) setSort(r.prefs.sort);
       if (r.stats) await importStats(r.stats);
-      setPending(r.pending);
+      setPending(mode === 'merge' ? mergePending(pendingRef.current, r.pending) : r.pending); // merge keeps what was already waiting
       setMsg('');
       const lines = [];
       if (mode === 'merge') lines.push(`Added ${plural(r.added.playlists, 'playlist')}, ${plural(r.added.playlistSongs, 'playlist entry', 'playlist entries')} and ${plural(r.added.favorites, 'favorite')}.`);
