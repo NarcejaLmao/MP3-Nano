@@ -7,7 +7,8 @@
     "android": "expo start --android",
     "web": "expo export --platform web --output-dir dist-web",
     "desktop": "npm run web && electron desktop",
-    "desktop:dist": "node desktop/build.js"
+    "desktop:dist": "node desktop/build.js",
+    "desktop:dist:win": "node desktop/build.js --win"
   },
   "dependencies": {
     "@expo/metro-runtime": "~4.0.1",
