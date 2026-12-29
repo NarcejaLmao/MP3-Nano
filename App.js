@@ -7,7 +7,6 @@ import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
 import { saveResume, readResume, suspendResume, restorePosition, RESUME } from './resume';
 import { checkForUpdate, downloadAndInstall, CURRENT, RELEASES_URL, REPO } from './updater';
-import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import TrackPlayer, { Capability, AppKilledPlaybackBehavior, RepeatMode, State, Event, useActiveTrack, usePlaybackState, useTrackPlayerEvents } from 'react-native-track-player';
 import * as DocumentPicker from 'expo-document-picker';
@@ -28,17 +27,11 @@ const fmt = (ms) => { const s = Math.max(0, Math.floor((ms || 0) / 1000)); retur
 // lazily-created Animated.Value (useRef(new Animated.Value()) allocates a throwaway value on every render)
 const useVal = (init) => { const r = useRef(null); if (r.current === null) r.current = new Animated.Value(init); return r.current; };
 
-/* ---------- glass surface ---------- */
-const USE_BLUR = true; // real blur is optional; the background is already soft
-const Glass = ({ style, children, intensity = 45, round }) => (
-  <View style={[g.glass, round && { borderRadius: 999 }, style]}>
-    {USE_BLUR && <BlurView intensity={intensity} tint="dark" experimentalBlurMethod="dimezisBlurView" style={StyleSheet.absoluteFill} />}
-    <View style={[StyleSheet.absoluteFill, { backgroundColor: USE_BLUR ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.12)' }]} />
-    <LinearGradient pointerEvents="none" colors={['rgba(255,255,255,0.28)', 'rgba(255,255,255,0)']} style={[StyleSheet.absoluteFill, { height: '55%' }]} />
-    {children}
-  </View>
+/* ---------- surfaces: flat and opaque, no live blur (cheap on low-end GPUs) ---------- */
+const Safe = Platform.OS === 'web' ? View : SafeAreaView; // web's SafeAreaView drops our side padding
+const Glass = ({ style, children, round }) => (
+  <View style={[g.glass, round && { borderRadius: 999 }, style]}>{children}</View>
 );
-
 
 /* ---------- sleek motion helpers ---------- */
 const APressable = Animated.createAnimatedComponent(Pressable);
@@ -242,36 +235,9 @@ const readMeta = async (uri, id, opts = {}) => {
 };
 
 /* ---------- living background ---------- */
-const Glow = ({ color, size, style }) => (
-  <View pointerEvents="none" style={[{ position: 'absolute', width: size, height: size, alignItems: 'center', justifyContent: 'center' }, style]}>
-    {[1, 0.86, 0.72, 0.58, 0.45, 0.33, 0.22, 0.12].map((f) => (
-      <View key={f} style={{ position: 'absolute', width: size * f, height: size * f, borderRadius: size, backgroundColor: color, opacity: 0.1 }} />
-    ))}
-  </View>
-);
-const Drift = ({ dx, dy, ms, paused, children }) => {
-  const v = useVal(0);
-  useEffect(() => {
-    if (paused) return; // frozen in place (keeps its position) while the stats sheet's blur is on screen
-    const e = Easing.inOut(Easing.sin);
-    const loop = Animated.loop(Animated.sequence([
-      Animated.timing(v, { toValue: 1, duration: ms, easing: e, useNativeDriver: true }),
-      Animated.timing(v, { toValue: 0, duration: ms, easing: e, useNativeDriver: true }),
-    ]));
-    loop.start();
-    return () => loop.stop();
-  }, [paused]);
-  return (
-    <Animated.View pointerEvents="none" style={StyleSheet.absoluteFill}>
-      <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ translateX: v.interpolate({ inputRange: [0, 1], outputRange: [0, dx] }) }, { translateY: v.interpolate({ inputRange: [0, 1], outputRange: [0, dy] }) }] }]}>{children}</Animated.View>
-    </Animated.View>
-  );
-};
-const BgLayer = ({ colors, op, paused }) => (
+const BgLayer = ({ colors, op }) => (
   <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: op }]}>
-    <Drift paused={paused} dx={70} dy={60} ms={9000}><Glow color={colors[0]} size={460} style={{ top: -150, left: -150 }} /></Drift>
-    <Drift paused={paused} dx={-60} dy={80} ms={11500}><Glow color={colors[1]} size={500} style={{ top: 230, right: -230 }} /></Drift>
-    <Drift paused={paused} dx={80} dy={-50} ms={13500}><Glow color={colors[0]} size={420} style={{ bottom: -150, left: -110 }} /></Drift>
+    <LinearGradient colors={[colors[0] + '45', colors[1] + '14', '#10111a00']} locations={[0, 0.3, 0.65]} style={StyleSheet.absoluteFill} />
   </Animated.View>
 );
 const Eq = () => {
@@ -419,7 +385,7 @@ const MiniPlayer = ({ cur, playing, accent, onToggle, onPrev, onNext, onOpen }) 
             <SkipIcon dir="l" c="#fff" s={11} />
           </Tap>
           <Tap onPress={onToggle} haptic scaleTo={0.88} style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', marginHorizontal: 2 }}>
-            <Pop k={playing} from={0.5}>{playing ? <PauseIcon c="#1b1740" s={13} /> : <PlayIcon c="#1b1740" s={13} />}</Pop>
+            <Pop k={playing} from={0.5}>{playing ? <PauseIcon c="#10111a" s={13} /> : <PlayIcon c="#10111a" s={13} />}</Pop>
           </Tap>
           <Tap onPress={onNext} haptic nudge={6} scaleTo={0.85} hitSlop={6} style={{ width: 38, height: 44, alignItems: 'center', justifyContent: 'center' }}>
             <SkipIcon dir="r" c="#fff" s={11} />
@@ -2120,11 +2086,9 @@ function Player() {
   return (
     <View style={s.root}>
       <StatusBar style="light" />
-      <LinearGradient colors={['#0a0920', '#15113a', '#0a0920']} style={StyleSheet.absoluteFill} />
-      {layers.map((l) => <BgLayer key={l.k} colors={l.colors} op={l.op} paused={statsOpen || !!lyricsFor || wrappedYear != null} />)}
-      {USE_BLUR && <BlurView pointerEvents="none" intensity={80} tint="dark" experimentalBlurMethod="dimezisBlurView" style={StyleSheet.absoluteFill} />}
+      {layers.map((l) => <BgLayer key={l.k} colors={l.colors} op={l.op} />)}
 
-      <SafeAreaView style={s.safe}>
+      <Safe style={s.safe}>
         <FlatList
               ref={listRef}
               data={rows}
@@ -2135,9 +2099,10 @@ function Player() {
               onContentSizeChange={(w, h) => { contentH.current = h; }}
               onLayout={(e) => { listH.current = e.nativeEvent.layout.height; }}
               CellRendererComponent={Cell}
-              initialNumToRender={10}
-              maxToRenderPerBatch={8}
-              windowSize={7}
+              initialNumToRender={8}
+              removeClippedSubviews={Platform.OS === 'android' && !dragUri}
+              maxToRenderPerBatch={6}
+              windowSize={5}
               updateCellsBatchingPeriod={50}
               showsVerticalScrollIndicator={false}
               contentContainerStyle={{ paddingBottom: 24 }}
@@ -2193,7 +2158,7 @@ function Player() {
               <Tap onPress={prev} haptic nudge={-12} scaleTo={0.85} style={s.sk}><SkipIcon dir="l" c="#fff" /></Tap>
               <Tap onPress={toggle} haptic scaleTo={0.88} style={[s.play, { shadowColor: accent }]}>
                 <PulseRing active={playing} color={accent} />
-                <Pop k={playing} from={0.5}>{playing ? <PauseIcon c="#1b1740" /> : <PlayIcon c="#1b1740" />}</Pop>
+                <Pop k={playing} from={0.5}>{playing ? <PauseIcon c="#10111a" /> : <PlayIcon c="#10111a" />}</Pop>
               </Tap>
               <Tap onPress={() => next(false)} haptic nudge={12} scaleTo={0.85} style={s.sk}><SkipIcon dir="r" c="#fff" /></Tap>
               <Tap onPress={() => seekBy(15000)} nudge={9} style={s.sk2}><Text style={s.sk2T}>+15</Text></Tap>
@@ -2310,7 +2275,7 @@ function Player() {
         <Pressable style={{ flex: 1 }} onPress={() => setSortMenu(null)}>
           {sortMenu && (
             <View style={{ position: 'absolute', width: 230, left: Math.max(12, Math.min(sortMenu.x - 115, winW - 242)), top: Math.max(40, Math.min(sortMenu.y + 18, winH - sortChoices.length * 50 - 30)) }}>
-              <Glass intensity={90} style={{ borderRadius: 16, backgroundColor: '#1b1740' }}>
+              <Glass intensity={90} style={{ borderRadius: 16, backgroundColor: '#10111a' }}>
                 {sortChoices.map((x) => (
                   <Tap key={x.id} onPress={() => { setSort(x.id); setSortMenu(null); }} style={[s.menuItem, { flexDirection: 'row', justifyContent: 'space-between' }]}>
                     <Text style={[s.menuT, sort === x.id && { color: accent }]}>{(grouping && x.group) || x.label}</Text>
@@ -2383,7 +2348,7 @@ function Player() {
           </View>
         </Pressable>
       </Modal>
-      </SafeAreaView>
+      </Safe>
     </View>
   );
 }
@@ -2391,23 +2356,23 @@ function Player() {
 const D = 160;
 
 const g = StyleSheet.create({
-  glass: { overflow: 'hidden', borderRadius: 30, borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', borderTopColor: 'rgba(255,255,255,0.4)', backgroundColor: 'rgba(255,255,255,0.04)' },
+  glass: { overflow: 'hidden', borderRadius: 22, backgroundColor: '#1b1d2a', borderWidth: 1, borderColor: '#2b2e40' },
 });
 
 const s = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#0a0920' },
+  root: { flex: 1, backgroundColor: '#10111a' },
   safe: { flex: 1, paddingTop: Platform.OS === 'android' ? RNStatusBar.currentHeight : 0, paddingHorizontal: 16, paddingBottom: 12 },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingVertical: 12, paddingHorizontal: 4 },
-  title: { color: '#fff', fontSize: 28, fontFamily: 'Montserrat-ExtraBoldItalic', fontWeight: 'normal', letterSpacing: -0.5, textShadowColor: 'rgba(140,120,255,0.55)', textShadowOffset: { width: 0, height: 0 }, textShadowRadius: 14 },
-  sub: { color: 'rgba(255,255,255,0.6)', fontSize: 14, marginTop: 2 },
+  title: { color: '#fff', fontSize: 30, fontFamily: 'Montserrat-ExtraBoldItalic', fontWeight: 'normal', letterSpacing: -1 },
+  sub: { color: '#8f93aa', fontSize: 13, marginTop: 2 },
   menu: { position: 'absolute', top: 90, right: 20, width: 240 },
   gear: { color: '#fff', fontSize: 22, marginTop: -2 },
-  sheetBack: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' },
+  sheetBack: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(5,6,10,0.7)' },
   sheet: { width: '100%' },
   sheetHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 22, paddingTop: 20, paddingBottom: 8 },
-  sheetT: { color: '#fff', fontSize: 22, fontWeight: '700' },
-  setSec: { color: 'rgba(255,255,255,0.5)', fontSize: 12, letterSpacing: 1, paddingHorizontal: 22, paddingTop: 18, paddingBottom: 4 },
-  setRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 13, paddingHorizontal: 22 },
+  sheetT: { color: '#fff', fontSize: 22, fontWeight: '800' },
+  setSec: { color: '#8f93aa', fontSize: 13, fontWeight: '700', paddingHorizontal: 22, paddingTop: 20, paddingBottom: 4 },
+  setRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 50, paddingVertical: 12, marginHorizontal: 12, paddingHorizontal: 10, borderBottomWidth: 1, borderBottomColor: '#2b2e40' },
   setL: { color: '#fff', fontSize: 16, flex: 1, paddingRight: 12 },
   setV: { color: 'rgba(255,255,255,0.6)', fontSize: 15 },
   menuHead: { color: 'rgba(255,255,255,0.5)', fontSize: 12, paddingHorizontal: 18, paddingTop: 10, paddingBottom: 2 },
@@ -2417,9 +2382,9 @@ const s = StyleSheet.create({
   groupBar: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
   back: { color: '#fff', fontSize: 16, fontWeight: '600', marginRight: 14 },
   groupT: { flex: 1, color: 'rgba(255,255,255,0.8)', fontSize: 16 },
-  menuItem: { paddingVertical: 15, paddingHorizontal: 18 },
+  menuItem: { paddingVertical: 15, paddingHorizontal: 20 },
   menuT: { color: '#fff', fontSize: 16, fontWeight: '600' },
-  menuSep: { height: 1, backgroundColor: 'rgba(255,255,255,0.15)' },
+  menuSep: { height: 1, backgroundColor: '#2b2e40' },
   addBtn: { width: 46, height: 46, alignItems: 'center', justifyContent: 'center' },
   card: { padding: 16, alignItems: 'center' },
   discWrap: { width: D, height: D, borderRadius: D / 2, backgroundColor: '#101014', shadowOpacity: 0.6, shadowRadius: 26, shadowOffset: { width: 0, height: 8 }, elevation: 14 },
@@ -2438,30 +2403,30 @@ const s = StyleSheet.create({
   barHit: { alignSelf: 'stretch', height: 28, justifyContent: 'center', marginTop: 8 },
   bar: { height: 5, backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 3, overflow: 'hidden' },
   fill: { height: 5, borderRadius: 3 },
-  knob: { position: 'absolute', width: 14, height: 14, borderRadius: 7, backgroundColor: '#fff', top: 7, shadowOpacity: 0.9, shadowRadius: 6, elevation: 5 },
+  knob: { position: 'absolute', width: 14, height: 14, borderRadius: 7, backgroundColor: '#fff', top: 7 },
   times: { alignSelf: 'stretch', flexDirection: 'row', justifyContent: 'space-between' },
   time: { color: 'rgba(255,255,255,0.6)', fontSize: 12 },
   ctrls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 4 },
   sk2: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   sk2T: { color: 'rgba(255,255,255,0.7)', fontSize: 13, fontWeight: '700' },
   sk: { width: 50, height: 60, alignItems: 'center', justifyContent: 'center' },
-  play: { width: 68, height: 68, borderRadius: 34, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', marginHorizontal: 6, shadowOpacity: 0.7, shadowRadius: 18, elevation: 10 },
+  play: { width: 66, height: 66, borderRadius: 33, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', marginHorizontal: 8 },
   pills: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 },
-  pill: { paddingVertical: 6, paddingHorizontal: 14, marginVertical: 3, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.1)', marginHorizontal: 4, borderWidth: 1, borderColor: 'rgba(255,255,255,0.16)' },
+  pill: { paddingVertical: 8, paddingHorizontal: 11, marginVertical: 3, marginHorizontal: 3, borderRadius: 10, backgroundColor: '#25283a' },
   pillOn: { backgroundColor: '#fff' },
-  pillT: { color: 'rgba(255,255,255,0.85)', fontSize: 13, fontWeight: '600' },
-  pillTOn: { color: '#1b1740' },
+  pillT: { color: '#c9cbdb', fontSize: 13, fontWeight: '600' },
+  pillTOn: { color: '#10111a' },
   list: { flex: 1 },
-  search: { marginTop: 14, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.1)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', color: '#fff' },
+  search: { marginTop: 14, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 12, backgroundColor: '#1b1d2a', color: '#fff', fontSize: 15 },
   empty: { color: 'rgba(255,255,255,0.55)', textAlign: 'center', marginTop: 30, paddingHorizontal: 20 },
-  row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, paddingHorizontal: 12, marginVertical: 4, borderRadius: 18, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.08)' },
+  row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 9, paddingHorizontal: 10, marginVertical: 1, borderRadius: 12, borderWidth: 1, borderColor: 'transparent' },
   handle: { paddingHorizontal: 12, paddingVertical: 10, marginLeft: 4 },
   handleT: { color: 'rgba(255,255,255,0.75)', fontSize: 24, lineHeight: 26 },
-  thumb: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  thumb: { width: 48, height: 48, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   thumbT: { color: 'rgba(255,255,255,0.9)', fontSize: 20 },
   rowMid: { flex: 1, marginLeft: 12 },
-  rowT: { color: 'rgba(255,255,255,0.88)', fontSize: 16 },
-  rowSub: { color: 'rgba(255,255,255,0.45)', fontSize: 12, marginTop: 1 },
+  rowT: { color: '#eceef7', fontSize: 16, fontWeight: '500' },
+  rowSub: { color: '#8f93aa', fontSize: 13, marginTop: 2 },
   titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', maxWidth: '100%', marginTop: 4 },
   heart: { color: 'rgba(255,255,255,0.6)', fontSize: 24, marginLeft: 10 },
   heartSm: { color: 'rgba(255,255,255,0.4)', fontSize: 20, marginLeft: 10 },
@@ -2472,10 +2437,10 @@ const s = StyleSheet.create({
   mvBar: { marginHorizontal: 12, marginBottom: 6, padding: 10, borderRadius: 18 },
   mvT: { color: '#fff', fontSize: 13, fontWeight: '600', textAlign: 'center', marginBottom: 8 },
   mvRow: { flexDirection: 'row', justifyContent: 'space-between' },
-  mvBtn: { flex: 1, marginHorizontal: 3, paddingVertical: 9, borderRadius: 14, alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.14)' },
+  mvBtn: { flex: 1, marginHorizontal: 3, paddingVertical: 10, borderRadius: 10, alignItems: 'center', backgroundColor: '#2b2e40' },
   mvBtnT: { color: '#fff', fontSize: 12, fontWeight: '700' },
   hint: { color: 'rgba(255,255,255,0.35)', fontSize: 11, textAlign: 'center', paddingBottom: 8 },
-  statsSheet: { borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: '#17133d', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', overflow: 'hidden' },
+  statsSheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: '#1b1d2a', borderWidth: 1, borderColor: '#2b2e40', overflow: 'hidden' },
   stKick: { color: 'rgba(255,255,255,0.5)', fontSize: 12, letterSpacing: 1, marginTop: 10 },
   stBig: { fontSize: 46, fontWeight: '800', marginTop: 2 },
   stSince: { color: 'rgba(255,255,255,0.6)', fontSize: 13, marginTop: 2 },
@@ -2493,15 +2458,15 @@ const s = StyleSheet.create({
   updTrack: { height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.16)', overflow: 'hidden' },
   updFill: { height: 6, borderRadius: 3 },
   updStatus: { color: 'rgba(255,255,255,0.7)', fontSize: 13, marginTop: 8 },
-  updBtn: { flex: 1, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
-  updGhost: { backgroundColor: 'rgba(255,255,255,0.12)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)' },
+  updBtn: { flex: 1, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  updGhost: { backgroundColor: '#25283a' },
   updGhostT: { color: '#fff', fontSize: 15, fontWeight: '700' },
-  updGoT: { color: '#1b1740', fontSize: 15, fontWeight: '800' },
+  updGoT: { color: '#10111a', fontSize: 15, fontWeight: '800' },
   stSecRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 22, marginBottom: 8 },
   stAll: { fontSize: 13, fontWeight: '700' },
   stSec: { color: 'rgba(255,255,255,0.5)', fontSize: 12, letterSpacing: 1, marginTop: 22, marginBottom: 8 },
   tiles: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 18 },
-  tile: { width: '48%', paddingVertical: 12, paddingHorizontal: 14, marginBottom: 10, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
+  tile: { width: '48%', paddingVertical: 12, paddingHorizontal: 14, marginBottom: 10, borderRadius: 12, backgroundColor: '#25283a' },
   tileV: { color: '#fff', fontSize: 20, fontWeight: '800' },
   tileL: { color: 'rgba(255,255,255,0.55)', fontSize: 12, marginTop: 2 },
   chart: { flexDirection: 'row', justifyContent: 'space-between' },
@@ -2536,12 +2501,12 @@ export default function App() {
   useEffect(() => {
     if (global.ErrorUtils) global.ErrorUtils.setGlobalHandler((e) => setErr(String((e && e.stack) || e)));
   }, []);
-  if (!err && !fontsLoaded && !fontError) return <View style={{ flex: 1, backgroundColor: '#0a0920' }} />;
+  if (!err && !fontsLoaded && !fontError) return <View style={{ flex: 1, backgroundColor: '#10111a' }} />;
   if (err) return <ErrView text={err} />;
   if (Platform.OS === 'web') {
     // the layout is phone-shaped: keep it a centred column when the desktop window is wide
     return (
-      <View style={{ flex: 1, backgroundColor: '#0a0920', alignItems: 'center' }}>
+      <View style={{ flex: 1, backgroundColor: '#10111a', alignItems: 'center' }}>
         <View style={{ flex: 1, width: '100%', maxWidth: 560 }}><Boundary><Player /></Boundary></View>
       </View>
     );
