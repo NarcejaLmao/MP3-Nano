@@ -27,7 +27,7 @@ const fmt = (ms) => { const s = Math.max(0, Math.floor((ms || 0) / 1000)); retur
 // lazily-created Animated.Value (useRef(new Animated.Value()) allocates a throwaway value on every render)
 const useVal = (init) => { const r = useRef(null); if (r.current === null) r.current = new Animated.Value(init); return r.current; };
 
-import { Surface, ThemeBackground, ThemeSettings, surfaceOf, themeAccent, useTheme } from './theme';
+import { Surface, ThemeBackground, ThemeSettings, surfaceOf, themeAccent, useSongTheme, useTheme } from './theme';
 
 /* ---------- surfaces: flat and opaque, no live blur (cheap on low-end GPUs) ---------- */
 const Safe = Platform.OS === 'web' ? View : SafeAreaView; // web's SafeAreaView drops our side padding
@@ -1040,7 +1040,7 @@ function Player() {
   const [menu, setMenu] = useState(false);
   const [group, setGroup] = useState(null);
   const [settings, setSettings] = useState(false);
-  const [theme, saveTheme] = useTheme();
+  const [savedTheme, saveTheme] = useTheme();
   const [queueOpen, setQueueOpen] = useState(false);
   const [devOn, setDevOn] = useState(false);       // developer settings unlocked (remembered)
   const [devOpen, setDevOpen] = useState(false);
@@ -2041,6 +2041,7 @@ function Player() {
   // only the choices that change something in the list on screen
   const sortChoices = !grouping ? SORTS : SORTS.filter((x) => (tab === 'playlists' ? ['custom', 'title', 'added'] : tab === 'albums' ? ['custom', 'title', 'artist', 'newest', 'oldest', 'added'] : ['custom', 'title', 'newest', 'oldest', 'added']).includes(x.id));
   const art = pal(cur ? cur.name : 'x');
+  const theme = useSongTheme(savedTheme, cur, art);
   const accent = themeAccent(theme) || art[0];
   // remembers each song's length (shown in the list); reported by the seek bar, which owns the progress ticks
   const onDur = useCallback((d) => {
@@ -2237,7 +2238,7 @@ function Player() {
                 <Tap onPress={() => setSettings(false)} hitSlop={10}><Text style={s.back}>Done</Text></Tap>
               </View>
               <ScrollView style={{ maxHeight: 520 }} contentContainerStyle={{ paddingBottom: 28 }}>
-                <ThemeSettings theme={theme} save={saveTheme} styles={s} />
+                <ThemeSettings theme={savedTheme} save={saveTheme} styles={s} />
                 <Text style={s.setSec}>PLAYBACK</Text>
                 <SRow label="Shuffle" right={<Switch value={shuffle} onValueChange={(v) => { setShuffle(v); applyShuffle(v); }} trackColor={{ false: 'rgba(255,255,255,0.2)', true: accent }} thumbColor="#fff" />} />
                 <SRow label="Repeat" value={repeat === 'one' ? 'One song' : repeat === 'all' ? 'All songs' : 'Off'} onPress={() => setRepeat(repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off')} />

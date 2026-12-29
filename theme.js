@@ -3,6 +3,8 @@ import { Image, Modal, PanResponder, Platform, Pressable, StyleSheet, Text, Text
 import { LinearGradient } from 'expo-linear-gradient';
 import * as FileSystem from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
+import jpeg from 'jpeg-js';
 
 const FILE = FileSystem.documentDirectory + 'theme.json';
 const DEF = { mode: 'default', color: '#2a4a8f', c1: '#5b2a86', c2: '#0f6b6e', img: null };
@@ -31,6 +33,52 @@ export function useTheme() {
     return next;
   });
   return [theme, save];
+}
+
+// shrink the cover to 16x16 and take one colour from each half, favouring vivid pixels
+const cache = new Map();
+// 16x16 RGBA pixels of a cover: a canvas on desktop, a tiny JPEG on Android
+async function pixels(uri) {
+  if (Platform.OS === 'web') {
+    const img = new window.Image();
+    img.src = uri; await img.decode();
+    const c = document.createElement('canvas'); c.width = c.height = 16;
+    const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0, 16, 16);
+    return ctx.getImageData(0, 0, 16, 16).data;
+  }
+  const r = await manipulateAsync(uri, [{ resize: { width: 16, height: 16 } }], { format: SaveFormat.JPEG, base64: true });
+  FileSystem.deleteAsync(r.uri, { idempotent: true }).catch(() => {});
+  return jpeg.decode(Uint8Array.from(atob(r.base64), (c) => c.charCodeAt(0)), { useTArray: true }).data;
+}
+async function coverColors(uri) {
+  const data = await pixels(uri);
+  return [0, 1].map((half) => {
+    const sum = [0, 0, 0]; let total = 0;
+    for (let i = half * data.length / 2; i < (half + 1) * data.length / 2; i += 4) {
+      const px = [data[i], data[i + 1], data[i + 2]];
+      const weight = 8 + Math.max(...px) - Math.min(...px);
+      px.forEach((v, k) => { sum[k] += v * weight; }); total += weight;
+    }
+    return hex(sum.map((v) => v / total));
+  });
+}
+
+// "Song" mode is a gradient whose colours follow the current track
+export function useSongTheme(theme, track, fallback) {
+  const cover = theme.mode === 'song' ? track?.cover : null;
+  const [found, setFound] = useState(null);
+  useEffect(() => {
+    if (!cover) return;
+    let live = true;
+    const done = (colors) => { if (live) setFound({ cover, colors }); };
+    if (cache.has(cover)) done(cache.get(cover));
+    else coverColors(cover).then((c) => { cache.set(cover, c); done(c); }).catch(() => done(null));
+    return () => { live = false; };
+  }, [cover]);
+  if (theme.mode !== 'song') return theme;
+  // while a new cover is being read, keep the last colours instead of flashing
+  const [c1, c2] = (cover && found?.colors) || fallback;
+  return { ...theme, mode: 'gradient', c1, c2 };
 }
 
 // the crop is saved as zoom + position, so the original picture is never altered
@@ -168,7 +216,7 @@ export function ThemeSettings({ theme, save, styles }) {
     <View>
       <Text style={styles.setSec}>THEME</Text>
       <View style={[t.line, { paddingHorizontal: 18, marginTop: 4 }]}>
-        {[['default', 'Default'], ['color', 'Solid color'], ['image', 'Image'], ['gradient', 'Gradient']].map(([k, l]) => <Btn key={k} label={l} on={mode === k} onPress={() => save({ mode: k })} />)}
+        {[['default', 'Default'], ['color', 'Solid color'], ['image', 'Image'], ['gradient', 'Gradient'], ['song', 'Song based']].map(([k, l]) => <Btn key={k} label={l} on={mode === k} onPress={() => save({ mode: k })} />)}
       </View>
       {mode === 'color' && swatch('color', 'Color')}
       {mode === 'gradient' && [swatch('c1', 'Color #1'), swatch('c2', 'Color #2')]}
