@@ -898,8 +898,9 @@ const LyricsSheet = React.memo(({ track, onClose, onFind, auto }) => {
 // Bottom sheet of actions. Each action closes the sheet first, then runs (so any follow-up modal opens cleanly).
 const ActionSheet = ({ data, onClose }) => !data ? null : (
   <Modal hardwareAccelerated visible transparent animationType="slide" onRequestClose={onClose}>
-    <Pressable style={s.sheetBack} onPress={onClose}>
-      <Pressable style={s.sheet} onPress={() => {}}>
+    <View style={s.sheetBack}>
+      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+      <View style={s.sheet}>
         <Glass intensity={70} style={{ borderTopLeftRadius: 26, borderTopRightRadius: 26, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, overflow: 'hidden' }}>
           <View style={[s.sheetHead, { paddingBottom: 10 }]}>
             <View style={{ flex: 1, paddingRight: 12 }}>
@@ -913,8 +914,8 @@ const ActionSheet = ({ data, onClose }) => !data ? null : (
             ))}
           </ScrollView>
         </Glass>
-      </Pressable>
-    </Pressable>
+      </View>
+    </View>
   </Modal>
 );
 
@@ -2230,14 +2231,15 @@ function Player() {
         )}
         <MiniPlayer cur={cur} playing={playing} accent={accent} onToggle={toggle} onPrev={prev} onNext={() => next(false)} onOpen={() => listRef.current && listRef.current.scrollToOffset({ offset: 0, animated: true })} />
       <Modal hardwareAccelerated visible={settings} transparent animationType="slide" onRequestClose={() => setSettings(false)}>
-        <Pressable style={s.sheetBack} onPress={() => setSettings(false)}>
-          <Pressable style={s.sheet} onPress={() => {}}>
+        <View style={s.sheetBack}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setSettings(false)} />
+          <View style={s.sheet}>
             <Glass intensity={70} style={{ borderTopLeftRadius: 26, borderTopRightRadius: 26, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, overflow: 'hidden' }}>
               <View style={s.sheetHead}>
                 <Text style={s.sheetT}>Settings</Text>
                 <Tap onPress={() => setSettings(false)} hitSlop={10}><Text style={s.back}>Done</Text></Tap>
               </View>
-              <ScrollView style={{ maxHeight: 520 }} contentContainerStyle={{ paddingBottom: 28 }}>
+              <ScrollView style={{ maxHeight: 520 }} nestedScrollEnabled keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 28 }}>
                 <ThemeSettings theme={savedTheme} save={saveTheme} styles={s} />
                 <Text style={s.setSec}>PLAYBACK</Text>
                 <SRow label="Shuffle" right={<Switch value={shuffle} onValueChange={(v) => { setShuffle(v); applyShuffle(v); }} trackColor={{ false: 'rgba(255,255,255,0.2)', true: accent }} thumbColor="#fff" />} />
@@ -2276,8 +2278,8 @@ function Player() {
                 {devOn && <SRow label="Developer settings" value="›" onPress={() => { setSettings(false); setTimeout(() => setDevOpen(true), 300); }} />}
               </ScrollView>
             </Glass>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
       <Modal hardwareAccelerated statusBarTranslucent visible={!!sortMenu} transparent animationType="fade" onRequestClose={() => setSortMenu(null)}>
         <Pressable style={{ flex: 1 }} onPress={() => setSortMenu(null)}>
@@ -2299,8 +2301,9 @@ function Player() {
       <QueueSheet visible={queueOpen} onClose={() => setQueueOpen(false)} queued={queued} onPlay={playFromQueue} onRemove={removeFromQueue} onClear={clearQueue} />
       <ActionSheet data={sheetData()} onClose={() => setSheet(null)} />
       <Modal hardwareAccelerated visible={!!picker} transparent animationType="slide" onRequestClose={() => setPicker(null)}>
-        <Pressable style={s.sheetBack} onPress={() => setPicker(null)}>
-          <Pressable style={s.sheet} onPress={() => {}}>
+        <View style={s.sheetBack}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setPicker(null)} />
+          <View style={s.sheet}>
             <Glass intensity={70} style={{ borderTopLeftRadius: 26, borderTopRightRadius: 26, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, overflow: 'hidden' }}>
               <View style={s.sheetHead}>
                 <Text style={s.sheetT}>Add to playlist</Text>
@@ -2315,8 +2318,8 @@ function Player() {
                 {playlists.length === 0 && <Text style={[s.stEmpty, { paddingHorizontal: 22 }]}>No playlists yet. Create one above.</Text>}
               </ScrollView>
             </Glass>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
       <Modal hardwareAccelerated visible={!!nameDlg} transparent animationType="fade" onRequestClose={() => setNameDlg(null)}>
         <Pressable style={[s.sheetBack, { justifyContent: 'flex-start', paddingTop: 110, paddingHorizontal: 24 }]} onPress={() => setNameDlg(null)}>
