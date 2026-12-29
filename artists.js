@@ -12,7 +12,8 @@ const KEEP = [
 ];
 
 // ";" and "/" (with or without spaces) always split. The rest only split between words.
-const SEP = /\s*[;\/]\s*|\s*,\s+|\s+(?:feat\.?|ft\.?|featuring|with|vs\.?|x)\s+|\s+&\s+|\s+and\s+|\s*\(\s*(?:feat\.?|ft\.?|featuring|with)\s+/i;
+// An "x" right before another joining word is part of a name ("Lil Nas X feat. B"), not a separator.
+const SEP = /\s*[;\/]\s*|\s*,\s+|\s+(?:feat\.?|ft\.?|featuring|with|vs\.?)\s+|\s+x(?!\s+(?:(?:&|and|feat\.?|ft\.?|featuring|with|vs\.?)\s|\(\s*(?:feat|ft|featuring|with)\b))\s+|\s+&\s+|\s+and\s+|\s*\(\s*(?:feat\.?|ft\.?|featuring|with)\s+/i;
 
 // "(feat. B)" loses its brackets before splitting. Other brackets are part of the name ("Phoenix (FR)", "(G)I-DLE").
 const FEAT_GROUP = /\(\s*((?:feat\.?|ft\.?|featuring|with)\s+(?:[^()]|\([^()]*\))*)\)/gi;
