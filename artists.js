@@ -23,18 +23,23 @@ export function splitArtists(raw) {
   const seen = new Set();
   const add = (n) => {
     const v = clean(n);
-    if (!v) return;
+    // a joining word left over next to a protected name is not an artist
+    if (!v || /^(feat\.?|ft\.?|featuring|vs\.?)$/i.test(v)) return;
     const k = v.toLowerCase();
     if (!seen.has(k)) { seen.add(k); out.push(v); }
   };
   // protect known single artists by pulling them out first
   let rest = full;
   const lower = () => rest.toLowerCase();
+  // only a whole name counts: "Matt & Kim" must not be cut out of "Matt & Kimberly"
+  const inWord = (c) => !!c && (c.toLowerCase() !== c.toUpperCase() || (c >= '0' && c <= '9'));
   KEEP.forEach((name) => {
     let i = lower().indexOf(name);
     while (i >= 0) {
-      add(rest.slice(i, i + name.length));
-      rest = rest.slice(0, i) + ' ; ' + rest.slice(i + name.length);
+      const end = i + name.length;
+      if (inWord(rest[i - 1]) || inWord(rest[end])) { i = lower().indexOf(name, i + 1); continue; }
+      add(rest.slice(i, end));
+      rest = rest.slice(0, i) + ' ; ' + rest.slice(end);
       i = lower().indexOf(name);
     }
   });
