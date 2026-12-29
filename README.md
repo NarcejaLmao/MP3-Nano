@@ -1,6 +1,6 @@
 # 🎵 MP3 Nano 🎵
 
-A lightweight, offline MP3 player for Android and Linux with a dark glass-style UI. Add songs or whole folders from your phone, and play them with background playback, lock-screen controls, playlists, favorites and listening stats. No account, no ads, no internet needed to listen.
+A lightweight, offline MP3 player for Android, Linux and Windows with a dark glass-style UI. Add songs or whole folders from your phone, and play them with background playback, lock-screen controls, playlists, favorites and listening stats. No account, no ads, no internet needed to listen.
 
 Built with [Expo](https://expo.dev) (React Native) and [react-native-track-player](https://github.com/doublesymmetry/react-native-track-player). The Linux app is the same React Native UI exported for the web and shown in [Electron](https://www.electronjs.org), with an audio engine, file access and dialogs of its own (see [Linux desktop app](#linux-desktop-app)).
 
