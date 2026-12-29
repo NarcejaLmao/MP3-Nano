@@ -140,8 +140,49 @@ jobs:
             release/MP3-Nano-v${{ needs.version.outputs.version }}-linux-${{ matrix.label }}.tar.gz
           if-no-files-found: error
 
+  # Windows amd64 and arm64: a portable .exe each, cross-built on Linux (wine is only used to set the .exe's icon).
+  windows:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            label: amd64
+          - arch: arm64
+            label: arm64
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      MP3NANO_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install wine
+        run: sudo dpkg --add-architecture i386 && sudo apt-get update && sudo apt-get install -y wine wine64 wine32:i386
+
+      - name: Set version
+        run: node scripts/set-version.js "${{ needs.version.outputs.version }}"
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build .exe (${{ matrix.label }})
+        run: npm run desktop:dist:win
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-${{ matrix.label }}
+          path: release/MP3-Nano-v${{ needs.version.outputs.version }}-windows-${{ matrix.label }}.exe
+          if-no-files-found: error
+
   release:
-    needs: [version, android, linux]
+    needs: [version, android, linux, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -189,6 +230,8 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: |
             dist/MP3-Nano-v${{ needs.version.outputs.version }}.apk
+            dist/MP3-Nano-v${{ needs.version.outputs.version }}-windows-amd64.exe
+            dist/MP3-Nano-v${{ needs.version.outputs.version }}-windows-arm64.exe
             dist/MP3-Nano-v${{ needs.version.outputs.version }}-linux-x86_64.AppImage
             dist/MP3-Nano-v${{ needs.version.outputs.version }}-linux-x86_64.tar.gz
             dist/MP3-Nano-v${{ needs.version.outputs.version }}-linux-aarch64.AppImage
