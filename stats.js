@@ -207,7 +207,9 @@ export const resetStats = async () => {
 export const exportStats = async () => {
   await load();
   flush();
-  return JSON.parse(JSON.stringify(data));
+  const copy = JSON.parse(JSON.stringify(data));
+  dropTestYear(copy);
+  return copy;
 };
 
 export const importStats = async (d) => {
@@ -242,6 +244,33 @@ const rank = (tracks) => {
   });
   const byMs = (m) => [...m.values()].sort((a, b) => b.ms - a.ms);
   return { songs, artists: byMs(am), albums: byMs(bm) };
+};
+
+// Developer settings: a made-up year for trying out the year screen and Wrapped. It only adds days and songs under
+// TEST_YEAR, so real totals are untouched, and it is left out of backups.
+export const TEST_YEAR = 1999;
+const isTestDay = (k) => k.startsWith(`${TEST_YEAR}-`);
+const dropTestYear = (d) => {
+  delete d.years[TEST_YEAR];
+  Object.keys(d.days).filter(isTestDay).forEach((k) => delete d.days[k]);
+};
+export const setTestYear = async (on) => {
+  await load();
+  dropTestYear(data);
+  if (on) {
+    const tracks = {};
+    let plays = 0;
+    for (let i = 1; i <= 12; i++) {
+      const n = 41 - i * 3;
+      tracks[`test_${i}`] = { name: `Test song ${i}`, artist: `Test artist ${(i % 6) + 1}`, album: `Test album ${(i % 4) + 1}`, ms: n * 180000, plays: n };
+      plays += n;
+    }
+    for (let i = 0; i < 60; i++) data.days[dayKey(new Date(TEST_YEAR, i % 12, 1 + Math.floor(i / 12)))] = 600000 + i * 30000;
+    data.years[TEST_YEAR] = { plays, tracks };
+  }
+  dirty = true;
+  notify();
+  await save(true);
 };
 
 // Years that have any listening, newest first.
@@ -292,7 +321,7 @@ export const summarize = () => {
   let i = dayMs(0) >= PLAY_MS ? 0 : 1; // not having listened yet today doesn't break the streak
   while (i < 3650 && dayMs(i) >= PLAY_MS) { streak++; i++; }
 
-  const dayVals = Object.values(d.days);
+  const dayVals = Object.entries(d.days).filter(([k]) => !isTestDay(k)).map(([, v]) => v);
   const activeDays = dayVals.filter((v) => v > 0).length;
   const bestDay = dayVals.reduce((a, b) => Math.max(a, b), 0);
 

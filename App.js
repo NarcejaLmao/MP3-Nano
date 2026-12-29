@@ -5,13 +5,13 @@ import { Alert } from './alert'; // native alert on Android, native dialog on de
 import { AppState } from './appstate'; // React Native's on Android, window visibility on desktop
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
-import { saveResume, readResume, suspendResume, restorePosition } from './resume';
+import { saveResume, readResume, suspendResume, restorePosition, RESUME } from './resume';
 import { checkForUpdate, downloadAndInstall, CURRENT, RELEASES_URL, REPO } from './updater';
 import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import TrackPlayer, { Capability, AppKilledPlaybackBehavior, RepeatMode, State, Event, useActiveTrack, usePlaybackState, useTrackPlayerEvents } from 'react-native-track-player';
 import * as DocumentPicker from 'expo-document-picker';
-import { load as loadStats, summarize, summarizeYear, resetStats, fmtDur, exportStats, importStats, saveNow as saveStatsNow } from './stats';
+import { load as loadStats, summarize, summarizeYear, statsYears, setTestYear, TEST_YEAR, resetStats, fmtDur, exportStats, importStats, saveNow as saveStatsNow } from './stats';
 import { writeAtomic, readJson } from './storage';
 import { splitArtists } from './artists';
 import { applyOrder, sortSongs, sortGroups, addedAt, sortLabel, SORTS } from './order';
@@ -549,6 +549,85 @@ const YearStats = ({ Y, accent }) => (
   </View>
 );
 
+// Developer settings: hidden until the version row in Settings is tapped 5 times. For debugging and testing.
+const DEV_FILE = FileSystem.documentDirectory + 'dev.json';
+const DEV_TAPS = 5;
+
+const DevSheet = ({ visible, onClose, onLock, libraryFile, songCount }) => {
+  const [info, setInfo] = useState(null);
+  const [showQueue, setShowQueue] = useState(false);
+  const [note, setNote] = useState('');
+  const winH = useWindowDimensions().height;
+  useEffect(() => {
+    if (!visible) { setInfo(null); setShowQueue(false); setNote(''); return; }
+    let on = true;
+    const size = (uri) => FileSystem.getInfoAsync(uri).then((r) => (r.exists && r.size != null ? `${(r.size / 1024).toFixed(1)} KB` : '–'), () => '–');
+    const refresh = async () => {
+      try {
+        await loadStats();
+        const [q, i, t, p, st, lib, stats, resume] = await Promise.all([
+          TrackPlayer.getQueue(), TrackPlayer.getActiveTrackIndex(), TrackPlayer.getActiveTrack(), TrackPlayer.getProgress(),
+          TrackPlayer.getPlaybackState(), size(libraryFile), size(FileSystem.documentDirectory + 'stats.json'), size(RESUME),
+        ]);
+        if (on) setInfo({ q, i, t, p, state: st.state, lib, stats, resume, test: statsYears().includes(TEST_YEAR) });
+      } catch (e) { if (on) setNote(`Couldn't read the player: ${e && e.message}`); }
+    };
+    refresh();
+    const id = setInterval(refresh, 1000);
+    return () => { on = false; clearInterval(id); };
+  }, [visible]);
+  if (!visible) return null;
+  const run = async (fn, done) => { try { await fn(); setNote(done); } catch (e) { setNote(`Failed: ${e && e.message}`); } };
+  const nearEnd = () => run(async () => {
+    const { duration } = await TrackPlayer.getProgress();
+    if (!duration) throw new Error('nothing is loaded');
+    await TrackPlayer.seekTo(Math.max(0, duration - 10));
+  }, 'Jumped to 10 seconds before the end');
+  const n = info && info.i != null ? info.i : -1;
+  const from = Math.max(0, n - 20);
+  return (
+    <Modal hardwareAccelerated visible transparent animationType="slide" onRequestClose={onClose}>
+      <View style={s.sheetBack}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        <View style={s.sheet}>
+          <Glass intensity={70} style={{ borderTopLeftRadius: 26, borderTopRightRadius: 26, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, overflow: 'hidden' }}>
+            <View style={s.sheetHead}>
+              <Text style={s.sheetT}>Developer settings</Text>
+              <Tap onPress={onClose} hitSlop={10}><Text style={s.back}>Done</Text></Tap>
+            </View>
+            <ScrollView style={{ maxHeight: Math.min(560, winH * 0.75) }} contentContainerStyle={{ paddingBottom: 28 }} nestedScrollEnabled>
+              {note ? <Text style={[s.rowSub, { paddingHorizontal: 22 }]}>{note}</Text> : null}
+              <Text style={s.setSec}>PLAYER</Text>
+              <SRow label="State" value={info ? String(info.state) : '…'} />
+              <SRow label="Queue position" value={info ? `${n + 1} of ${info.q.length}` : '…'} />
+              <SRow label="Position" value={info ? `${(info.p.position || 0).toFixed(1)}s / ${(info.p.duration || 0).toFixed(1)}s` : '…'} />
+              {info && info.t ? <Text selectable style={[s.rowSub, { paddingHorizontal: 22 }]}>{info.t.id}</Text> : null}
+              <SRow label="Jump to 10s before end" value="›" onPress={nearEnd} />
+              <SRow label={showQueue ? 'Hide queue' : 'Show queue'} value="›" onPress={() => setShowQueue(!showQueue)} />
+              {showQueue && info ? <View style={{ paddingHorizontal: 22 }}>
+                {info.q.slice(from, from + 100).map((t, k) => <RankRow key={`${from + k}:${t.id}`} n={from + k + 1} title={`${from + k === n ? '▶ ' : ''}${t.title || 'Unknown'}`} sub={t.artist || 'Unknown artist'} right="" />)}
+              </View> : null}
+
+              <Text style={s.setSec}>WRAPPED TESTING</Text>
+              <SRow label={`Add test year (${TEST_YEAR})`} value="›" onPress={() => run(() => setTestYear(true), `Added. Open Listening stats and pick ${TEST_YEAR}.`)} />
+              {info && info.test ? <SRow label="Remove test year" danger onPress={() => run(() => setTestYear(false), 'Test year removed')} /> : null}
+
+              <Text style={s.setSec}>APP</Text>
+              <SRow label="Version" value={`v${CURRENT}`} />
+              <SRow label="Platform" value={`${Platform.OS}${Platform.Version ? ' ' + Platform.Version : ''}`} />
+              <SRow label="Songs in library" value={String(songCount)} />
+              <SRow label="Library file" value={info ? info.lib : '…'} />
+              <SRow label="Stats file" value={info ? info.stats : '…'} />
+              <SRow label="Resume file" value={info ? info.resume : '…'} />
+              <SRow label="Hide developer settings" danger onPress={onLock} />
+            </ScrollView>
+          </Glass>
+        </View>
+      </View>
+    </Modal>
+  );
+};
+
 // Memoised so the player's twice-a-second re-renders don't touch it; numbers refresh every few seconds.
 const StatsSheet = React.memo(({ visible, onClose, accent, libUris }) => {
   const [S, setS] = useState(null);
@@ -636,14 +715,13 @@ const StatsSheet = React.memo(({ visible, onClose, accent, libUris }) => {
                     <RankRow key={a.name} n={i + 1} title={a.name} sub={plural(a.songs, 'song')} right={`${fmtDur(a.ms)}  ·  ${a.plays}×`} />
                   ))}
 
-                  {S.years.length > 0 && <Text style={s.stSec}>BY YEAR</Text>}
-                  {S.years.map((y) => (
-                    <Tap key={y} onPress={() => openFull(y)} style={s.stSecRow}><Text style={s.setL}>{y}</Text><Text style={[s.stAll, { color: accent }]}>View ›</Text></Tap>
-                  ))}
-
                   <Tap onPress={reset} style={{ marginTop: 22 }}><Text style={[s.setL, { color: '#ff6b6b' }]}>Reset listening stats</Text></Tap>
                 </View>
               )}
+              {S.years.length > 0 && <Text style={s.stSec}>BY YEAR</Text>}
+              {S.years.map((y) => (
+                <Tap key={y} onPress={() => openFull(y)} style={s.stSecRow}><Text style={s.setL}>{y === TEST_YEAR ? `${y} (test data)` : y}</Text><Text style={[s.stAll, { color: accent }]}>View ›</Text></Tap>
+              ))}
               </View>}
             </ScrollView>
           </Glass>
@@ -927,6 +1005,19 @@ function Player() {
   const [menu, setMenu] = useState(false);
   const [group, setGroup] = useState(null);
   const [settings, setSettings] = useState(false);
+  const [devOn, setDevOn] = useState(false);       // developer settings unlocked (remembered)
+  const [devOpen, setDevOpen] = useState(false);
+  const [devLeft, setDevLeft] = useState(DEV_TAPS); // taps still needed on the version row
+  const devTimer = useRef(null);
+  useEffect(() => { readJson(DEV_FILE).then((d) => { if (d && d.on) setDevOn(true); }).catch(() => {}); return () => clearTimeout(devTimer.current); }, []);
+  const saveDev = (on) => { setDevOn(on); writeAtomic(DEV_FILE, JSON.stringify({ on })).catch(() => {}); };
+  const tapVersion = () => {
+    if (devOn) return;
+    clearTimeout(devTimer.current);
+    if (devLeft <= 1) { saveDev(true); setDevLeft(DEV_TAPS); return; }
+    setDevLeft(devLeft - 1);
+    devTimer.current = setTimeout(() => setDevLeft(DEV_TAPS), 2000); // the taps have to come one after another
+  };
   const [statsOpen, setStatsOpen] = useState(false);
   const [lyricsFor, setLyricsFor] = useState(null); // the song whose lyrics are open
   const closeLyrics = useCallback(() => setLyricsFor(null), []);
@@ -2082,7 +2173,8 @@ function Player() {
 
                 <Text style={s.setSec}>ABOUT</Text>
                 <SRow label="Check for updates" value={updMsg || '›'} onPress={checkNow} />
-                <SRow label="MP3 Nano" value={`v${CURRENT}  ·  ${tracks.length} ${tracks.length === 1 ? 'song' : 'songs'}`} />
+                <SRow label="MP3 Nano" onPress={tapVersion} value={devLeft <= 2 ? `${devLeft} more ${devLeft === 1 ? 'tap' : 'taps'}…` : `v${CURRENT}  ·  ${tracks.length} ${tracks.length === 1 ? 'song' : 'songs'}`} />
+                {devOn && <SRow label="Developer settings" value="›" onPress={() => { setSettings(false); setTimeout(() => setDevOpen(true), 300); }} />}
               </ScrollView>
             </Glass>
           </Pressable>
@@ -2104,6 +2196,7 @@ function Player() {
           )}
         </Pressable>
       </Modal>
+      <DevSheet visible={devOpen} onClose={() => setDevOpen(false)} onLock={() => { setDevOpen(false); saveDev(false); }} libraryFile={STORE} songCount={tracks.length} />
       <ActionSheet data={sheetData()} onClose={() => setSheet(null)} />
       <Modal hardwareAccelerated visible={!!picker} transparent animationType="slide" onRequestClose={() => setPicker(null)}>
         <Pressable style={s.sheetBack} onPress={() => setPicker(null)}>
