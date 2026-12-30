@@ -272,14 +272,16 @@ export function applyBackup(backup, tracks, opts = {}) {
         if (!u) { missing.add(sid); lost.push(sid); continue; }
         if (!uris.includes(u)) uris.push(u);
       }
-      if (lost.length) pendPl.push({ name: base, songs: lost });
       if (existing) {
+        if (lost.length) pendPl.push({ name: existing.name, songs: lost });
         for (const u of uris) if (!existing.uris.includes(u)) { existing.uris.push(u); plSongsAdded++; }
         continue;
       }
       let name = base;
       for (let n = 2; usedNames.has(name.toLowerCase()); n++) name = `${base.slice(0, 70)} (${n})`;
       usedNames.add(name.toLowerCase());
+      // waiting songs are filled in by playlist name, so record the final one ("Mix (2)", not "Mix")
+      if (lost.length) pendPl.push({ name, songs: lost });
       let id = typeof p.id === 'string' && p.id ? p.id : 'pl_' + Date.now() + '_' + (seq++);
       while (usedIds.has(id)) id += '_';
       usedIds.add(id);
