@@ -41,7 +41,7 @@ const HEADERS = { Accept: 'application/json', 'Lrclib-Client': CLIENT, 'User-Age
 export const cleanTitle = (s) => String(s || '')
   .replace(/[\(\[](?![^)\]]*\b(?:remix|mix|live|acoustic|cover|karaoke|instrumental)\b)[^)\]]*\b(official|lyrics?|video|audio|visuali[sz]er|hd|hq|4k|remaster(?:ed)?|explicit|clean)\b[^)\]]*[\)\]]/gi, ' ')
   .replace(/[\(\[]\s*(?:feat|ft|featuring)\b[^)\]]*[\)\]]/gi, ' ')
-  .replace(/\s+(?:feat\.|ft\.|featuring)\s+.*$/i, '') // "Song ft. X" without brackets: the lyrics database lists the plain title (needs the dot, so a title like "The Feat Song" is safe)
+  .replace(/\s+(?:feat\.|ft\.|featuring)\s+.+?(?=\s+[\(\[]|\s+-\s|$)/i, '') // "Song ft. X" without brackets: the lyrics database lists the plain title (needs the dot, so a title like "The Feat Song" is safe). Stops before a following "(Remix)" or " - Live", which names a different version
   .replace(/\s+-\s+(?:\d{4}\s+)?remaster(?:ed)?\b.*$/i, '')
   .replace(/^\s*\d{1,3}\s*[-._)]\s+/, '')
   .replace(/\s+/g, ' ').trim();
