@@ -165,7 +165,8 @@ const txt = (str, enc) => {
   let v = str;
   if (enc === 1) v = u16(str, false); else if (enc === 2) v = u16(str, true);
   else if (enc === 3) { try { v = decodeURIComponent(escape(str)); } catch (e) {} }
-  return v.replace(/\0+$/, '').replace(/\0+/g, ', ').trim();
+  // a tag with several values puts a byte-order mark before each one; only the first is consumed above
+  return v.replace(/\uFEFF/g, '').replace(/\0+$/, '').replace(/\0+/g, ', ').trim();
 };
 const readMeta = async (uri, id, opts = {}) => {
   const out = {};
