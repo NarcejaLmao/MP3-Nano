@@ -5,6 +5,7 @@ import { View, Text, Image, Modal, Pressable, Animated, Easing, StyleSheet, Plat
 import { LinearGradient } from 'expo-linear-gradient';
 import * as FileSystem from 'expo-file-system';
 import { load, summarizeYear, TEST_YEAR } from './stats';
+import { splitArtists } from './artists';
 import { writeAtomic, readJson } from './storage';
 
 const SEEN_FILE = FileSystem.documentDirectory + 'wrapped.json';
@@ -169,7 +170,11 @@ function buildScenes(Y, tracks, w) {
   };
   // the artwork of an artist or album: the cover of their most listened song that has one
   const coverBy = (test) => { const s = Y.songs.find((x) => test(x) && cover(x)); return cover(s); };
-  const artistCover = (name) => coverBy((x) => String(x.artist).toLowerCase().includes(name.toLowerCase()));
+  // whole names only, as the ranking counts them: a plain substring search gave "Al" the cover of an "Alan Walker" song
+  const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+  const artistCover = (name) => coverBy((x) => splitArtists(x.artist).some((n) => same(n, name)));
+  // by album AND artist: many artists have a "Greatest Hits"
+  const albumCover = (album) => coverBy((x) => same(x.album, album.name) && same(splitArtists(x.artist)[0], album.artist));
   const Kick = ({ children, delay = 100 }) => <Rise delay={delay}><Text style={st.kick}>{children}</Text></Rise>;
   const scenes = [];
   const add = (ms, render) => scenes.push({ ms, render });
@@ -236,7 +241,7 @@ function buildScenes(Y, tracks, w) {
   if (Y.topAlbum) {
     add(5500, (look) => (<>
       <Kick>The album you lived in</Kick>
-      <Rise delay={700} zoom style={st.center}><Art uri={coverBy((x) => String(x.album).trim() === Y.topAlbum.name)} size={w * 0.62} look={look} /></Rise>
+      <Rise delay={700} zoom style={st.center}><Art uri={albumCover(Y.topAlbum)} size={w * 0.62} look={look} /></Rise>
       <Rise delay={1300}><Text style={[st.mid, { color: look.hi }]} numberOfLines={2}>{Y.topAlbum.name}</Text></Rise>
       <Rise delay={1700}><Text style={st.line}>{Y.topAlbum.artist}</Text></Rise>
       <Rise delay={2200}><Text style={st.line}>{num(mins(Y.topAlbum.ms))} minutes</Text></Rise>
